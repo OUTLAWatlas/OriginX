@@ -158,3 +158,10 @@ def test_screen_endpoint_rejects_a_redundant_dataset():
 def test_unknown_round_is_404():
     assert client.get("/oracle/rounds/999").status_code == 404
     assert client.get("/dispute/rounds/999/trace-proof/0").status_code == 404
+
+
+def test_upload_dataset_fails_loud_without_an_ipfs_daemon():
+    # No daemon is running in this environment -- confirms the endpoint fails
+    # clearly (503) instead of silently accepting an unpinned dataset.
+    resp = client.post("/contributors/upload-dataset", json={"X": [[1.0, 2.0]], "y": [1]})
+    assert resp.status_code == 503

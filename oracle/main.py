@@ -16,6 +16,8 @@ from pydantic import BaseModel
 from web3 import Web3
 from xgboost import XGBClassifier
 
+from ipfs.client import IPFSClient
+from ipfs.dataset import canonical_dataset_bytes, dataset_hash
 from merkle.eval_trace_tree import build_eval_trace_tree, eval_trace_proof, tuple_hash
 from merkle.partial_sum_tree import build_partial_sum_tree, partial_sum_proof as build_partial_sum_proof
 from shapley.loo_filter import loo_screen
@@ -31,6 +33,7 @@ from shapley.tree_serializer import (
 from store import Round, create_round, get_round
 
 app = FastAPI(title="ShapleyChain Oracle (MVP)")
+ipfs_client = IPFSClient()
 
 
 def _hex(b: bytes) -> str:
@@ -109,6 +112,11 @@ class ScreenResponse(BaseModel):
 class ShapReportResponse(BaseModel):
     feature_importances: dict
     top_features: List[dict]
+
+
+class UploadDatasetResponse(BaseModel):
+    ipfs_cid: str
+    dataset_hash: str
 
 
 # ---- endpoints ---------------------------------------------------------
@@ -276,3 +284,14 @@ def round_shap_report(round_id: int, top_k: int = 3) -> ShapReportResponse:
         raise HTTPException(404, "no fitted model yet -- has run-shapley been called for this round?")
     report = shap_report(r.fitted_model, r.validation_X, top_k=top_k)
     return ShapReportResponse(**report)
+
+
+@app.post("/contributors/upload-dataset", response_model=UploadDatasetResponse)
+def upload_dataset(req: ContributorData) -> UploadDatasetResponse:
+    """Pins the dataset to IPFS and returns what the contributor then submits
+    to ContributorRegistry.registerContributor(datasetHash, ipfsCID) on-chain."""
+    if not ipfs_client.is_reachable():
+        raise HTTPException(503, f"no local IPFS daemon reachable at {ipfs_client.api_url}")
+    raw = canonical_dataset_bytes(req.X, req.y)
+    cid = ipfs_client.add_bytes(raw)
+    return UploadDatasetResponse(ipfs_cid=cid, dataset_hash=_hex(dataset_hash(raw)))
