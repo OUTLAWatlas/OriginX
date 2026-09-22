@@ -64,6 +64,22 @@ def hash_tree_canonical(tree_dump: dict) -> bytes:
     return Web3.keccak(serialize_tree_to_calldata(tree_dump))
 
 
+def evaluate_tree_fixed_point(tree_dump: dict, feature_values_fixed: List[int]) -> int:
+    """Walk the tree exactly as TreeTraversal.sol would, on pre-rounded
+    fixed-point feature values. This is how the oracle knows, off-chain,
+    what claimedPartialSumDelta to submit for a given tree + input."""
+    nodes = _flatten(tree_dump)
+    idx = 0
+    for _ in range(len(nodes) + 1):
+        node = nodes[idx]
+        if "leaf" in node:
+            return int(round(node["leaf"] * FIXED_POINT))
+        feature_idx = int(node["split"].lstrip("f"))
+        threshold_fixed = int(round(node["split_condition"] * FIXED_POINT))
+        idx = node["yes"] if feature_values_fixed[feature_idx] <= threshold_fixed else node["no"]
+    raise ValueError("tree evaluation did not terminate at a leaf")
+
+
 def encode_input_x(feature_values: List[float]) -> bytes:
     """[2 bytes n_features][n * 4 bytes int32 BE fixed-point x1e4] -- matches
     TreeTraversal.decodeFeature's expected layout."""
