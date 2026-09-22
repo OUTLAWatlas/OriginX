@@ -10,7 +10,7 @@ task queue when K is large enough that wall-clock time actually matters.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 
 @dataclass
@@ -27,6 +27,8 @@ class Round:
     partial_sum_root: Optional[bytes] = None
     tree_outputs_fixed: Optional[List[int]] = None
     input_x: Optional[bytes] = None
+    fitted_model: Optional[Any] = None  # the full XGBClassifier, for SHAP reports
+    validation_X: Optional[Any] = None
 
 
 _rounds: Dict[int, Round] = {}

@@ -1,23 +1,25 @@
-"""M5: FastAPI oracle wrapping the M2/M3 core (TMC-Shapley + Merkle trees)
-behind the subset of Section 18's API that a DisputeInterface actually needs:
-commit a model, run Shapley, and serve the three proof types a challenger
-or the oracle submits on-chain during a dispute.
+"""M5: FastAPI oracle wrapping the M2/M3/M7 core (TMC-Shapley, Merkle trees,
+LOO pre-filter, SHAP reports) behind the subset of Section 18's API that a
+DisputeInterface and a contributor portal actually need.
 
-Not included yet: LOO pre-filter (M7), IPFS-backed dataset intake (M8),
-auth. Contributor data is accepted inline in the request body for now.
+Not included yet: IPFS-backed dataset intake (M8 adds ipfs_cid to
+/contributors/screen), auth. Contributor data is accepted inline for now.
 """
 
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional
 
 import numpy as np
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from web3 import Web3
+from xgboost import XGBClassifier
 
 from merkle.eval_trace_tree import build_eval_trace_tree, eval_trace_proof, tuple_hash
 from merkle.partial_sum_tree import build_partial_sum_tree, partial_sum_proof as build_partial_sum_proof
+from shapley.loo_filter import loo_screen
+from shapley.shap_reporter import shap_report
 from shapley.tmc_shapley import get_permutation, make_xgboost_utility, seed_to_int, tmc_shapley
 from shapley.tree_serializer import (
     build_model_tree,
@@ -89,6 +91,26 @@ class CommitPartialSumsResponse(BaseModel):
     input_x_hash: str
 
 
+class ScreenRequest(BaseModel):
+    new_dataset: ContributorData
+    existing_datasets: List[ContributorData]
+    validation_X: List[List[float]]
+    validation_y: List[int]
+    model_params: dict = {"n_estimators": 20, "max_depth": 3, "learning_rate": 0.3}
+    threshold: float = 0.005
+
+
+class ScreenResponse(BaseModel):
+    approved: bool
+    marginal_auc: float
+    threshold: float
+
+
+class ShapReportResponse(BaseModel):
+    feature_importances: dict
+    top_features: List[dict]
+
+
 # ---- endpoints ---------------------------------------------------------
 
 
@@ -140,6 +162,13 @@ def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
     r.tuple_hashes = hashes
     r.tuples = tuples
     r.eval_trace_root = build_eval_trace_tree(hashes)
+
+    # Fit once on the full contributor set -- reused by the SHAP report
+    # endpoint so a contributor can see *why* the model scored the way it did.
+    full_model = XGBClassifier(**req.model_params, verbosity=0)
+    full_model.fit(np.vstack([d[0] for d in datasets]), np.concatenate([d[1] for d in datasets]))
+    r.fitted_model = full_model
+    r.validation_X = val_X
 
     return RunShapleyResponse(
         round_id=round_id,
@@ -226,3 +255,24 @@ def tree_params(round_id: int, tree_index: int) -> dict:
         "model_merkle_proof": [_hex(p) for p in proof],
         "tree_hash": _hex(r.tree_hashes[tree_index]),
     }
+
+
+@app.post("/contributors/screen", response_model=ScreenResponse)
+def screen(req: ScreenRequest) -> ScreenResponse:
+    """LOO pre-filter (Contribution 3): O(1) model trainings, run before a
+    dataset is ever accepted for registration."""
+    new_dataset = (np.array(req.new_dataset.X), np.array(req.new_dataset.y))
+    existing = [(np.array(d.X), np.array(d.y)) for d in req.existing_datasets]
+    val_X, val_y = np.array(req.validation_X), np.array(req.validation_y)
+
+    approved, marginal = loo_screen(new_dataset, existing, val_X, val_y, req.model_params, req.threshold)
+    return ScreenResponse(approved=approved, marginal_auc=marginal, threshold=req.threshold)
+
+
+@app.get("/oracle/rounds/{round_id}/shap-report", response_model=ShapReportResponse)
+def round_shap_report(round_id: int, top_k: int = 3) -> ShapReportResponse:
+    r = _require_round(round_id)
+    if r.fitted_model is None:
+        raise HTTPException(404, "no fitted model yet -- has run-shapley been called for this round?")
+    report = shap_report(r.fitted_model, r.validation_X, top_k=top_k)
+    return ShapReportResponse(**report)

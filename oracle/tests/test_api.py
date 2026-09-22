@@ -111,6 +111,49 @@ def test_full_dispute_proof_flow_over_http():
     model_leaf = Web3.keccak(encode(["uint256", "bytes32"], [0, tree_hash]))
     assert _verify_proof(model_leaf, [_h(p) for p in tpar["model_merkle_proof"]], model_root)
 
+    # 7. SHAP report is available now that run-shapley has fit the full model
+    resp = client.get(f"/oracle/rounds/{round_id}/shap-report")
+    assert resp.status_code == 200
+    report = resp.json()
+    assert len(report["top_features"]) <= 3
+    assert set(report["feature_importances"].keys()) == {"f0", "f1"}
+
+
+def test_shap_report_404s_before_run_shapley():
+    resp = client.post("/oracle/commit-model", json={"trees": [{"nodeid": 0, "leaf": 1.0}], "max_depth": 6})
+    round_id = resp.json()["round_id"]
+    assert client.get(f"/oracle/rounds/{round_id}/shap-report").status_code == 404
+
+
+def test_screen_endpoint_rejects_a_redundant_dataset():
+    # n=80/100 (not 30/40): a duplicate's marginal AUC is noisy at very small
+    # sample sizes even with a clean signal -- see oracle/tests/test_loo_filter.py.
+    rng = np.random.default_rng(7)
+    existing = []
+    for _ in range(4):
+        X = rng.normal(size=(80, 2))
+        y = (X[:, 0] + X[:, 1] > 0).astype(int)
+        existing.append({"X": X.tolist(), "y": y.tolist()})
+    val_X = rng.normal(size=(100, 2))
+    val_y = (val_X[:, 0] + val_X[:, 1] > 0).astype(int)
+
+    dup = existing[0]
+    resp = client.post(
+        "/contributors/screen",
+        json={
+            "new_dataset": dup,
+            "existing_datasets": existing,
+            "validation_X": val_X.tolist(),
+            "validation_y": val_y.tolist(),
+            "model_params": {"n_estimators": 15, "max_depth": 3, "learning_rate": 0.3},
+            "threshold": 0.005,
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["approved"] is False
+    assert body["marginal_auc"] < 0.005
+
 
 def test_unknown_round_is_404():
     assert client.get("/oracle/rounds/999").status_code == 404
