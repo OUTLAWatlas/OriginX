@@ -169,6 +169,25 @@ def test_screen_is_round_scoped_and_pool_grows_server_side():
     assert resp.json()["marginal_auc"] < 0.005
 
 
+def test_run_shapley_rejects_a_malformed_contributor_address():
+    resp = client.post("/oracle/commit-model", json={"trees": [{"nodeid": 0, "leaf": 1.0}], "max_depth": 6})
+    round_id = resp.json()["round_id"]
+    rng = np.random.default_rng(9)
+    X, y = rng.normal(size=(10, 2)).tolist(), [0, 1] * 5
+
+    resp = client.post(
+        f"/oracle/rounds/{round_id}/run-shapley",
+        json={
+            "seed_hex": "0x" + "44" * 32,
+            "contributors": [{"X": X, "y": y, "address": "0x000000000000000000000000000000000000bb"}],
+            "validation_X": X,
+            "validation_y": y,
+            "k_rounds": 2,
+        },
+    )
+    assert resp.status_code == 400
+
+
 def test_reward_distribution_and_claim_proof_flow():
     rng = np.random.default_rng(4)
     n = 3
@@ -200,6 +219,11 @@ def test_reward_distribution_and_claim_proof_flow():
     )
     assert resp.status_code == 200
 
+    # the frontend maps "my address" -> "my Shapley value" via this field
+    status = client.get(f"/oracle/rounds/{round_id}").json()
+    assert status["contributor_addresses"] == [Web3.to_checksum_address(a) for a in addresses]
+    assert status["reward_distribution_posted"] is False
+
     # not finalized yet -> 404
     assert client.get(f"/oracle/rounds/{round_id}/claim-proof/{addresses[0]}").status_code == 404
 
@@ -210,6 +234,7 @@ def test_reward_distribution_and_claim_proof_flow():
     body = resp.json()
     reward_root = _h(body["reward_root"])
     assert set(body["amounts"].keys()) == set(addresses)
+    assert client.get(f"/oracle/rounds/{round_id}").json()["reward_distribution_posted"] is True
     assert sum(int(v) for v in body["amounts"].values()) <= 1_000_000_000_000_000_000_000
 
     resp = client.get(f"/oracle/rounds/{round_id}/claim-proof/{addresses[0]}")

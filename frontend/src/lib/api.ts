@@ -1,0 +1,75 @@
+// Thin typed client over the oracle's HTTP API (proxied at /api -> :8000 in dev).
+
+export interface ScreenResult {
+  approved: boolean;
+  marginal_auc: number;
+  threshold: number;
+}
+
+export interface UploadDatasetResult {
+  ipfs_cid: string;
+  dataset_hash: string;
+}
+
+export interface RoundStatus {
+  round_id: number;
+  model_root: string;
+  n_trees: number;
+  shapley_computed: boolean;
+  shapley_values: number[] | null;
+  contributor_addresses: string[] | null;
+  eval_trace_root: string | null;
+  n_steps: number | null;
+  reward_distribution_posted: boolean;
+}
+
+export interface ShapReport {
+  feature_importances: Record<string, number>;
+  top_features: { feature: string; mean_abs_shap: number; direction: "positive" | "negative" }[];
+}
+
+export interface ClaimProof {
+  address: string;
+  amount: string;
+  merkle_proof: string[];
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(`/api${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...init?.headers },
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(body.detail ?? `${resp.status} ${resp.statusText}`);
+  }
+  return resp.json() as Promise<T>;
+}
+
+export interface Dataset {
+  X: number[][];
+  y: number[];
+}
+
+export function screenDataset(roundId: number, newDataset: Dataset, threshold = 0.005): Promise<ScreenResult> {
+  return request(`/oracle/rounds/${roundId}/screen`, {
+    method: "POST",
+    body: JSON.stringify({ new_dataset: newDataset, threshold }),
+  });
+}
+
+export function uploadDataset(dataset: Dataset): Promise<UploadDatasetResult> {
+  return request("/contributors/upload-dataset", { method: "POST", body: JSON.stringify(dataset) });
+}
+
+export function getRoundStatus(roundId: number): Promise<RoundStatus> {
+  return request(`/oracle/rounds/${roundId}`);
+}
+
+export function getShapReport(roundId: number): Promise<ShapReport> {
+  return request(`/oracle/rounds/${roundId}/shap-report`);
+}
+
+export function getClaimProof(roundId: number, address: string): Promise<ClaimProof> {
+  return request(`/oracle/rounds/${roundId}/claim-proof/${address}`);
+}

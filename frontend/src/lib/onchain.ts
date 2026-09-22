@@ -1,0 +1,40 @@
+import type { Contract } from "ethers";
+
+export interface ContributorInfo {
+  datasetHash: string;
+  ipfsCID: string;
+  stakedAmount: bigint;
+  registeredAtBlock: bigint;
+  isRegistered: boolean;
+}
+
+export async function fetchContributorInfo(registry: Contract, address: string): Promise<ContributorInfo> {
+  const info = await registry.contributors(address);
+  return {
+    datasetHash: info.datasetHash,
+    ipfsCID: info.ipfsCID,
+    stakedAmount: info.stakedAmount,
+    registeredAtBlock: info.registeredAtBlock,
+    isRegistered: info.stakedAmount > 0n,
+  };
+}
+
+export interface RegistryStatus {
+  registrationOpen: boolean;
+  seed: string;
+}
+
+export async function fetchRegistryStatus(registry: Contract): Promise<RegistryStatus> {
+  const [registrationOpen, seed] = await Promise.all([registry.registrationOpen(), registry.seed()]);
+  return { registrationOpen, seed };
+}
+
+// Only attach a timestamp to a custody step when one is genuinely available
+// on-chain -- a fabricated timestamp on an append-only log is worse than no
+// timestamp at all.
+export async function fetchBlockTimestampMs(contract: Contract, blockNumber: number): Promise<number | undefined> {
+  const provider = contract.runner?.provider;
+  if (!provider) return undefined;
+  const block = await provider.getBlock(blockNumber);
+  return block ? block.timestamp * 1000 : undefined;
+}

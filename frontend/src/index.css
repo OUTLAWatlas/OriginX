@@ -1,0 +1,83 @@
+@import "tailwindcss";
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/500.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+
+/* Provenance Ledger -- chain-of-custody world.
+   Cool archival-white ground, never warm cream/parchment.
+   One disciplined accent (tag/stamp red) reserved for custody events. */
+@theme {
+  --color-ground: #f4f3ef;
+  --color-ground-raised: #ffffff;
+  --color-ink: #16140f;
+  --color-ink-soft: #57534a;
+  --color-ink-faint: #96917f;
+  --color-rule: #d9d5c9;
+  --color-rule-strong: #b7b19d;
+
+  --color-tag: #9a2b1e;
+  --color-tag-soft: #f2e3df;
+  --color-tag-ink: #5c150c;
+
+  --color-custody: #2b3a5c;
+  --color-custody-soft: #e4e8f0;
+
+  --color-ok: #2f5c3f;
+  --color-ok-soft: #e2ece3;
+
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+html {
+  color-scheme: light;
+}
+
+body {
+  margin: 0;
+  background: var(--color-ground);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--color-tag);
+  color: var(--color-ground);
+}
+
+*:focus-visible {
+  outline: 2px solid var(--color-tag);
+  outline-offset: 2px;
+}
+
+/* tabular figures everywhere numbers are measured, not just labeled */
+.tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes stamp-impression {
+  0% {
+    transform: scale(2.2) rotate(-8deg);
+    opacity: 0;
+  }
+  55% {
+    transform: scale(0.92) rotate(-8deg);
+    opacity: 1;
+  }
+  75% {
+    transform: scale(1.04) rotate(-8deg);
+  }
+  100% {
+    transform: scale(1) rotate(-8deg);
+    opacity: 1;
+  }
+}
+
+.stamp-enter {
+  animation: stamp-impression 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}

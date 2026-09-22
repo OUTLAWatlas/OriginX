@@ -195,7 +195,10 @@ def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
     r.tuples = tuples
     r.eval_trace_root = build_eval_trace_tree(hashes)
     if all(c.address for c in req.contributors):
-        r.contributor_addresses = [Web3.to_checksum_address(c.address) for c in req.contributors]
+        try:
+            r.contributor_addresses = [Web3.to_checksum_address(c.address) for c in req.contributors]
+        except ValueError as e:
+            raise HTTPException(400, f"invalid contributor address: {e}")
 
     # Fit once on the full contributor set -- reused by the SHAP report
     # endpoint so a contributor can see *why* the model scored the way it did.
@@ -221,8 +224,10 @@ def round_status(round_id: int) -> dict:
         "n_trees": len(r.tree_dumps),
         "shapley_computed": r.shapley_values is not None,
         "shapley_values": r.shapley_values,
+        "contributor_addresses": r.contributor_addresses,
         "eval_trace_root": _hex(r.eval_trace_root) if r.eval_trace_root else None,
         "n_steps": len(r.tuple_hashes) if r.tuple_hashes else None,
+        "reward_distribution_posted": r.reward_root is not None,
     }
 
 
