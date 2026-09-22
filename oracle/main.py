@@ -1,0 +1,228 @@
+"""M5: FastAPI oracle wrapping the M2/M3 core (TMC-Shapley + Merkle trees)
+behind the subset of Section 18's API that a DisputeInterface actually needs:
+commit a model, run Shapley, and serve the three proof types a challenger
+or the oracle submits on-chain during a dispute.
+
+Not included yet: LOO pre-filter (M7), IPFS-backed dataset intake (M8),
+auth. Contributor data is accepted inline in the request body for now.
+"""
+
+from __future__ import annotations
+
+from typing import List
+
+import numpy as np
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+from web3 import Web3
+
+from merkle.eval_trace_tree import build_eval_trace_tree, eval_trace_proof, tuple_hash
+from merkle.partial_sum_tree import build_partial_sum_tree, partial_sum_proof as build_partial_sum_proof
+from shapley.tmc_shapley import get_permutation, make_xgboost_utility, seed_to_int, tmc_shapley
+from shapley.tree_serializer import (
+    build_model_tree,
+    encode_input_x,
+    evaluate_tree_fixed_point,
+    model_tree_proof,
+    serialize_tree_to_calldata,
+)
+from store import Round, create_round, get_round
+
+app = FastAPI(title="ShapleyChain Oracle (MVP)")
+
+
+def _hex(b: bytes) -> str:
+    return "0x" + b.hex()
+
+
+def _require_round(round_id: int) -> Round:
+    try:
+        return get_round(round_id)
+    except KeyError:
+        raise HTTPException(404, f"round {round_id} not found")
+
+
+# ---- request/response models ----------------------------------------------
+
+
+class CommitModelRequest(BaseModel):
+    trees: List[dict]  # XGBoost get_dump(dump_format="json") entries, already parsed
+    max_depth: int = 6
+
+
+class CommitModelResponse(BaseModel):
+    round_id: int
+    model_root: str
+    tree_hashes: List[str]
+    n_trees: int
+
+
+class ContributorData(BaseModel):
+    X: List[List[float]]
+    y: List[int]
+
+
+class RunShapleyRequest(BaseModel):
+    seed_hex: str
+    contributors: List[ContributorData]
+    validation_X: List[List[float]]
+    validation_y: List[int]
+    k_rounds: int = 50
+    model_params: dict = {"n_estimators": 20, "max_depth": 3, "learning_rate": 0.3}
+
+
+class RunShapleyResponse(BaseModel):
+    round_id: int
+    shapley_values: List[float]
+    eval_trace_root: str
+    n_steps: int
+
+
+class CommitPartialSumsRequest(BaseModel):
+    validation_point: List[float]
+
+
+class CommitPartialSumsResponse(BaseModel):
+    partial_sum_root: str
+    tree_outputs: List[int]
+    input_x_hex: str
+    input_x_hash: str
+
+
+# ---- endpoints ---------------------------------------------------------
+
+
+@app.post("/oracle/commit-model", response_model=CommitModelResponse)
+def commit_model(req: CommitModelRequest) -> CommitModelResponse:
+    model_root, tree_hashes = build_model_tree(req.trees)
+    r = create_round(req.trees, tree_hashes, model_root, req.max_depth)
+    return CommitModelResponse(
+        round_id=r.round_id,
+        model_root=_hex(model_root),
+        tree_hashes=[_hex(h) for h in tree_hashes],
+        n_trees=len(req.trees),
+    )
+
+
+@app.post("/oracle/rounds/{round_id}/run-shapley", response_model=RunShapleyResponse)
+def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
+    r = _require_round(round_id)
+
+    datasets = [(np.array(c.X), np.array(c.y)) for c in req.contributors]
+    val_X, val_y = np.array(req.validation_X), np.array(req.validation_y)
+    n = len(datasets)
+
+    utility = make_xgboost_utility(datasets, val_X, val_y, req.model_params)
+    shapley_values = tmc_shapley(req.seed_hex, n, utility, k_rounds=req.k_rounds)
+
+    seed_int = seed_to_int(req.seed_hex)
+    tuples, hashes = [], []
+    for k in range(req.k_rounds):
+        perm = get_permutation(seed_int, k, n)
+        running, v_prev = [], 0.5
+        for pos, idx in enumerate(perm):
+            running.append(idx)
+            v_curr = utility(running)
+            hashes.append(tuple_hash(k, pos, idx, v_curr, v_prev, v_curr - v_prev))
+            tuples.append(
+                {
+                    "round": k,
+                    "position": pos,
+                    "contributor_idx": idx,
+                    "score_with": v_curr,
+                    "score_without": v_prev,
+                    "marginal": v_curr - v_prev,
+                }
+            )
+            v_prev = v_curr
+
+    r.shapley_values = shapley_values
+    r.tuple_hashes = hashes
+    r.tuples = tuples
+    r.eval_trace_root = build_eval_trace_tree(hashes)
+
+    return RunShapleyResponse(
+        round_id=round_id,
+        shapley_values=shapley_values,
+        eval_trace_root=_hex(r.eval_trace_root),
+        n_steps=len(hashes),
+    )
+
+
+@app.get("/oracle/rounds/{round_id}")
+def round_status(round_id: int) -> dict:
+    r = _require_round(round_id)
+    return {
+        "round_id": r.round_id,
+        "model_root": _hex(r.model_root),
+        "n_trees": len(r.tree_dumps),
+        "shapley_computed": r.shapley_values is not None,
+        "shapley_values": r.shapley_values,
+        "eval_trace_root": _hex(r.eval_trace_root) if r.eval_trace_root else None,
+        "n_steps": len(r.tuple_hashes) if r.tuple_hashes else None,
+    }
+
+
+@app.get("/dispute/rounds/{round_id}/trace-proof/{step_index}")
+def trace_proof(round_id: int, step_index: int) -> dict:
+    r = _require_round(round_id)
+    if not r.tuple_hashes or step_index >= len(r.tuple_hashes):
+        raise HTTPException(404, "step not found -- has run-shapley been called for this round?")
+    proof = eval_trace_proof(r.tuple_hashes, step_index)
+    return {
+        "step_index": step_index,
+        "tuple": r.tuples[step_index],
+        "tuple_hash": _hex(r.tuple_hashes[step_index]),
+        "merkle_proof": [_hex(p) for p in proof],
+        "root": _hex(r.eval_trace_root),
+    }
+
+
+@app.post("/dispute/rounds/{round_id}/commit-partial-sums", response_model=CommitPartialSumsResponse)
+def commit_partial_sums(round_id: int, req: CommitPartialSumsRequest) -> CommitPartialSumsResponse:
+    r = _require_round(round_id)
+    point_fixed = [int(round(v * 10_000)) for v in req.validation_point]
+    outputs = [evaluate_tree_fixed_point(t, point_fixed) for t in r.tree_dumps]
+    root = build_partial_sum_tree(outputs)
+    input_x = encode_input_x(req.validation_point)
+
+    r.partial_sum_root = root
+    r.tree_outputs_fixed = outputs
+    r.input_x = input_x
+
+    return CommitPartialSumsResponse(
+        partial_sum_root=_hex(root),
+        tree_outputs=outputs,
+        input_x_hex=_hex(input_x),
+        input_x_hash=_hex(Web3.keccak(input_x)),
+    )
+
+
+@app.get("/dispute/rounds/{round_id}/partial-sum-proof/{tree_index}")
+def partial_sum_proof(round_id: int, tree_index: int) -> dict:
+    r = _require_round(round_id)
+    if r.tree_outputs_fixed is None or tree_index >= len(r.tree_outputs_fixed):
+        raise HTTPException(404, "partial sums not committed for this round yet")
+    proof = build_partial_sum_proof(r.tree_outputs_fixed, tree_index)
+    return {
+        "tree_index": tree_index,
+        "partial_sum": r.tree_outputs_fixed[tree_index],
+        "merkle_proof": [_hex(p) for p in proof],
+        "root": _hex(r.partial_sum_root),
+    }
+
+
+@app.get("/dispute/rounds/{round_id}/tree-params/{tree_index}")
+def tree_params(round_id: int, tree_index: int) -> dict:
+    r = _require_round(round_id)
+    if tree_index >= len(r.tree_dumps):
+        raise HTTPException(404, "tree index out of range")
+    calldata = serialize_tree_to_calldata(r.tree_dumps[tree_index])
+    proof = model_tree_proof(r.tree_hashes, tree_index)
+    return {
+        "tree_index": tree_index,
+        "tree_params_hex": _hex(calldata),
+        "tree_params_bytes": len(calldata),
+        "model_merkle_proof": [_hex(p) for p in proof],
+        "tree_hash": _hex(r.tree_hashes[tree_index]),
+    }

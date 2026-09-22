@@ -1,0 +1,52 @@
+"""In-memory round storage for the oracle server.
+
+ponytail: no Postgres/Redis yet -- a single dict is plenty for one oracle
+process serving a class demo (see oracle/demo for the scale this runs at).
+Swap for real persistence when the oracle needs to survive restarts or run
+as more than one process; swap the sequential run-shapley loop for a Redis
+task queue when K is large enough that wall-clock time actually matters.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
+
+
+@dataclass
+class Round:
+    round_id: int
+    tree_dumps: List[dict]
+    tree_hashes: List[bytes]
+    model_root: bytes
+    max_depth: int
+    shapley_values: Optional[List[float]] = None
+    tuple_hashes: Optional[List[bytes]] = None
+    tuples: Optional[List[dict]] = None
+    eval_trace_root: Optional[bytes] = None
+    partial_sum_root: Optional[bytes] = None
+    tree_outputs_fixed: Optional[List[int]] = None
+    input_x: Optional[bytes] = None
+
+
+_rounds: Dict[int, Round] = {}
+_next_id = 1
+
+
+def create_round(tree_dumps: List[dict], tree_hashes: List[bytes], model_root: bytes, max_depth: int) -> Round:
+    global _next_id
+    r = Round(round_id=_next_id, tree_dumps=tree_dumps, tree_hashes=tree_hashes, model_root=model_root, max_depth=max_depth)
+    _rounds[_next_id] = r
+    _next_id += 1
+    return r
+
+
+def get_round(round_id: int) -> Round:
+    return _rounds[round_id]
+
+
+def reset() -> None:
+    """Test-only: clear all rounds between test cases."""
+    global _next_id
+    _rounds.clear()
+    _next_id = 1
