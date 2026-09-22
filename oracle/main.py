@@ -20,7 +20,9 @@ from ipfs.client import IPFSClient
 from ipfs.dataset import canonical_dataset_bytes, dataset_hash
 from merkle.eval_trace_tree import build_eval_trace_tree, eval_trace_proof, tuple_hash
 from merkle.partial_sum_tree import build_partial_sum_tree, partial_sum_proof as build_partial_sum_proof
+from merkle.reward_tree import build_reward_tree, reward_proof
 from shapley.loo_filter import loo_screen
+from shapley.rewards import compute_reward_amounts
 from shapley.shap_reporter import shap_report
 from shapley.tmc_shapley import get_permutation, make_xgboost_utility, seed_to_int, tmc_shapley
 from shapley.tree_serializer import (
@@ -65,6 +67,7 @@ class CommitModelResponse(BaseModel):
 class ContributorData(BaseModel):
     X: List[List[float]]
     y: List[int]
+    address: Optional[str] = None  # required only where a reward must later be claimed
 
 
 class RunShapleyRequest(BaseModel):
@@ -119,6 +122,21 @@ class UploadDatasetResponse(BaseModel):
     dataset_hash: str
 
 
+class FinalizeDistributionRequest(BaseModel):
+    total_reward_wei: str  # decimal string -- avoids float precision loss over the wire
+
+
+class FinalizeDistributionResponse(BaseModel):
+    reward_root: str
+    amounts: dict  # address -> amount, both as strings
+
+
+class ClaimProofResponse(BaseModel):
+    address: str
+    amount: str
+    merkle_proof: List[str]
+
+
 # ---- endpoints ---------------------------------------------------------
 
 
@@ -170,6 +188,8 @@ def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
     r.tuple_hashes = hashes
     r.tuples = tuples
     r.eval_trace_root = build_eval_trace_tree(hashes)
+    if all(c.address for c in req.contributors):
+        r.contributor_addresses = [Web3.to_checksum_address(c.address) for c in req.contributors]
 
     # Fit once on the full contributor set -- reused by the SHAP report
     # endpoint so a contributor can see *why* the model scored the way it did.
@@ -295,3 +315,42 @@ def upload_dataset(req: ContributorData) -> UploadDatasetResponse:
     raw = canonical_dataset_bytes(req.X, req.y)
     cid = ipfs_client.add_bytes(raw)
     return UploadDatasetResponse(ipfs_cid=cid, dataset_hash=_hex(dataset_hash(raw)))
+
+
+@app.post("/oracle/rounds/{round_id}/finalize-distribution", response_model=FinalizeDistributionResponse)
+def finalize_distribution(round_id: int, req: FinalizeDistributionRequest) -> FinalizeDistributionResponse:
+    """Converts Shapley values into proportional reward amounts and builds
+    the Merkle tree MerkleDistributor.postDistribution commits on-chain."""
+    r = _require_round(round_id)
+    if r.shapley_values is None or r.contributor_addresses is None:
+        raise HTTPException(404, "no Shapley values with contributor addresses yet for this round")
+
+    amounts_list = compute_reward_amounts(r.shapley_values, int(req.total_reward_wei))
+    amounts = dict(zip(r.contributor_addresses, amounts_list))
+
+    root, addresses, leaves = build_reward_tree(amounts)
+    r.reward_root = root
+    r.reward_amounts = amounts
+    r.reward_leaves = leaves
+
+    return FinalizeDistributionResponse(reward_root=_hex(root), amounts={a: str(v) for a, v in amounts.items()})
+
+
+@app.get("/oracle/rounds/{round_id}/claim-proof/{address}", response_model=ClaimProofResponse)
+def claim_proof(round_id: int, address: str) -> ClaimProofResponse:
+    r = _require_round(round_id)
+    if r.reward_root is None:
+        raise HTTPException(404, "distribution not finalized yet for this round")
+    try:
+        checksum = Web3.to_checksum_address(address)
+    except ValueError:
+        raise HTTPException(400, f"{address!r} is not a valid Ethereum address")
+    if checksum not in r.reward_amounts:
+        raise HTTPException(404, "address has no reward in this round's distribution")
+
+    proof = reward_proof(list(r.reward_amounts.keys()), r.reward_leaves, checksum)
+    return ClaimProofResponse(
+        address=checksum,
+        amount=str(r.reward_amounts[checksum]),
+        merkle_proof=[_hex(p) for p in proof],
+    )

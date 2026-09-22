@@ -29,6 +29,10 @@ class Round:
     input_x: Optional[bytes] = None
     fitted_model: Optional[Any] = None  # the full XGBClassifier, for SHAP reports
     validation_X: Optional[Any] = None
+    contributor_addresses: Optional[List[str]] = None
+    reward_root: Optional[bytes] = None
+    reward_amounts: Optional[Dict[str, int]] = None
+    reward_leaves: Optional[List[bytes]] = None
 
 
 _rounds: Dict[int, Round] = {}

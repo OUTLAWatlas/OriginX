@@ -155,6 +155,63 @@ def test_screen_endpoint_rejects_a_redundant_dataset():
     assert body["marginal_auc"] < 0.005
 
 
+def test_reward_distribution_and_claim_proof_flow():
+    rng = np.random.default_rng(4)
+    n = 3
+    addresses = [
+        "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+        "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+    ]
+    contributors = []
+    for i, addr in enumerate(addresses):
+        X = rng.normal(size=(25, 2))
+        y = (X[:, 0] + X[:, 1] + rng.normal(scale=i * 0.4, size=25) > 0).astype(int)
+        contributors.append({"X": X.tolist(), "y": y.tolist(), "address": addr})
+    val_X = rng.normal(size=(30, 2)).tolist()
+    val_y = (np.array(val_X)[:, 0] + np.array(val_X)[:, 1] > 0).astype(int).tolist()
+
+    resp = client.post("/oracle/commit-model", json={"trees": [{"nodeid": 0, "leaf": 1.0}], "max_depth": 6})
+    round_id = resp.json()["round_id"]
+
+    resp = client.post(
+        f"/oracle/rounds/{round_id}/run-shapley",
+        json={
+            "seed_hex": "0x" + "22" * 32,
+            "contributors": contributors,
+            "validation_X": val_X,
+            "validation_y": val_y,
+            "k_rounds": 4,
+        },
+    )
+    assert resp.status_code == 200
+
+    # not finalized yet -> 404
+    assert client.get(f"/oracle/rounds/{round_id}/claim-proof/{addresses[0]}").status_code == 404
+
+    resp = client.post(
+        f"/oracle/rounds/{round_id}/finalize-distribution", json={"total_reward_wei": "1000000000000000000000"}
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    reward_root = _h(body["reward_root"])
+    assert set(body["amounts"].keys()) == set(addresses)
+    assert sum(int(v) for v in body["amounts"].values()) <= 1_000_000_000_000_000_000_000
+
+    resp = client.get(f"/oracle/rounds/{round_id}/claim-proof/{addresses[0]}")
+    assert resp.status_code == 200
+    cp = resp.json()
+    from eth_abi import encode
+
+    leaf = Web3.keccak(encode(["address", "uint256"], [Web3.to_checksum_address(addresses[0]), int(cp["amount"])]))
+    assert _verify_proof(leaf, [_h(p) for p in cp["merkle_proof"]], reward_root)
+
+    # well-formed but unregistered address -> 404; malformed address -> 400
+    other = "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65"  # valid, just not one of `addresses`
+    assert client.get(f"/oracle/rounds/{round_id}/claim-proof/{other}").status_code == 404
+    assert client.get(f"/oracle/rounds/{round_id}/claim-proof/not-an-address").status_code == 400
+
+
 def test_unknown_round_is_404():
     assert client.get("/oracle/rounds/999").status_code == 404
     assert client.get("/dispute/rounds/999/trace-proof/0").status_code == 404
