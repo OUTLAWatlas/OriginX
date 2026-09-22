@@ -1,37 +1,6 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
-
-// ---- Minimal merkle helpers (sorted-pair keccak256, matches OZ MerkleProof) ----
-function keccakPair(a, b) {
-  const [x, y] = BigInt(a) <= BigInt(b) ? [a, b] : [b, a];
-  return ethers.keccak256(ethers.concat([x, y]));
-}
-
-function merkleRoot(leaves) {
-  let layer = [...leaves];
-  while (layer.length & (layer.length - 1)) layer.push(layer[layer.length - 1]);
-  while (layer.length > 1) {
-    const next = [];
-    for (let i = 0; i < layer.length; i += 2) next.push(keccakPair(layer[i], layer[i + 1]));
-    layer = next;
-  }
-  return layer[0];
-}
-
-function merkleProof(leaves, index) {
-  let layer = [...leaves];
-  while (layer.length & (layer.length - 1)) layer.push(layer[layer.length - 1]);
-  const proof = [];
-  let idx = index;
-  while (layer.length > 1) {
-    proof.push(layer[idx ^ 1]);
-    const next = [];
-    for (let i = 0; i < layer.length; i += 2) next.push(keccakPair(layer[i], layer[i + 1]));
-    layer = next;
-    idx = Math.floor(idx / 2);
-  }
-  return proof;
-}
+const { merkleRoot, merkleProof } = require("./helpers/merkle");
 
 // A leaf-only "tree": 8 bytes, sentinel-flagged, always returns fixedPointValue.
 // Stands in for a real XGBoost tree so this test doesn't depend on M2 (Shapley) yet.
