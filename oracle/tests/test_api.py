@@ -125,34 +125,48 @@ def test_shap_report_404s_before_run_shapley():
     assert client.get(f"/oracle/rounds/{round_id}/shap-report").status_code == 404
 
 
-def test_screen_endpoint_rejects_a_redundant_dataset():
+def test_screen_is_round_scoped_and_pool_grows_server_side():
     # n=80/100 (not 30/40): a duplicate's marginal AUC is noisy at very small
     # sample sizes even with a clean signal -- see oracle/tests/test_loo_filter.py.
     rng = np.random.default_rng(7)
-    existing = []
+    resp = client.post("/oracle/commit-model", json={"trees": [{"nodeid": 0, "leaf": 1.0}], "max_depth": 6})
+    round_id = resp.json()["round_id"]
+
+    # screening before the validation set is sealed -> 409, not a silent guess
+    first = {"X": rng.normal(size=(80, 2)).tolist(), "y": [0, 1] * 40}
+    assert client.post(f"/oracle/rounds/{round_id}/screen", json={"new_dataset": first}).status_code == 409
+
+    val_X = rng.normal(size=(100, 2))
+    val_y = (val_X[:, 0] + val_X[:, 1] > 0).astype(int)
+    resp = client.post(
+        f"/oracle/rounds/{round_id}/commit-validation-set",
+        json={"validation_X": val_X.tolist(), "validation_y": val_y.tolist()},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["n_points"] == 100
+
+    # a client can no longer supply its own "existing pool" or validation set --
+    # only new_dataset is accepted; the server grows the pool as each is approved.
+    accepted = None
     for _ in range(4):
         X = rng.normal(size=(80, 2))
         y = (X[:, 0] + X[:, 1] > 0).astype(int)
-        existing.append({"X": X.tolist(), "y": y.tolist()})
-    val_X = rng.normal(size=(100, 2))
-    val_y = (val_X[:, 0] + val_X[:, 1] > 0).astype(int)
+        resp = client.post(
+            f"/oracle/rounds/{round_id}/screen",
+            json={"new_dataset": {"X": X.tolist(), "y": y.tolist()}, "threshold": 0.005},
+        )
+        assert resp.status_code == 200
+        if resp.json()["approved"]:
+            accepted = {"X": X.tolist(), "y": y.tolist()}
 
-    dup = existing[0]
-    resp = client.post(
-        "/contributors/screen",
-        json={
-            "new_dataset": dup,
-            "existing_datasets": existing,
-            "validation_X": val_X.tolist(),
-            "validation_y": val_y.tolist(),
-            "model_params": {"n_estimators": 15, "max_depth": 3, "learning_rate": 0.3},
-            "threshold": 0.005,
-        },
-    )
+    assert accepted is not None  # at least one of four independent draws should pass
+
+    # a duplicate of an already-accepted dataset is now rejected by the
+    # server-tracked pool, without the client ever sending that pool itself.
+    resp = client.post(f"/oracle/rounds/{round_id}/screen", json={"new_dataset": accepted, "threshold": 0.005})
     assert resp.status_code == 200
-    body = resp.json()
-    assert body["approved"] is False
-    assert body["marginal_auc"] < 0.005
+    assert resp.json()["approved"] is False
+    assert resp.json()["marginal_auc"] < 0.005
 
 
 def test_reward_distribution_and_claim_proof_flow():

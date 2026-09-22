@@ -97,11 +97,17 @@ class CommitPartialSumsResponse(BaseModel):
     input_x_hash: str
 
 
-class ScreenRequest(BaseModel):
-    new_dataset: ContributorData
-    existing_datasets: List[ContributorData]
+class CommitValidationSetRequest(BaseModel):
     validation_X: List[List[float]]
     validation_y: List[int]
+
+
+class CommitValidationSetResponse(BaseModel):
+    n_points: int
+
+
+class ScreenRequest(BaseModel):
+    new_dataset: ContributorData
     model_params: dict = {"n_estimators": 20, "max_depth": 3, "learning_rate": 0.3}
     threshold: float = 0.005
 
@@ -285,15 +291,37 @@ def tree_params(round_id: int, tree_index: int) -> dict:
     }
 
 
-@app.post("/contributors/screen", response_model=ScreenResponse)
-def screen(req: ScreenRequest) -> ScreenResponse:
-    """LOO pre-filter (Contribution 3): O(1) model trainings, run before a
-    dataset is ever accepted for registration."""
-    new_dataset = (np.array(req.new_dataset.X), np.array(req.new_dataset.y))
-    existing = [(np.array(d.X), np.array(d.y)) for d in req.existing_datasets]
-    val_X, val_y = np.array(req.validation_X), np.array(req.validation_y)
+@app.post("/oracle/rounds/{round_id}/commit-validation-set", response_model=CommitValidationSetResponse)
+def commit_validation_set(round_id: int, req: CommitValidationSetRequest) -> CommitValidationSetResponse:
+    """Seals the round's held-out validation set (doc Attack Vector 1: this
+    must happen before registration/screening opens, and never changes after).
+    """
+    r = _require_round(round_id)
+    r.validation_X = np.array(req.validation_X)
+    r.validation_y = np.array(req.validation_y)
+    return CommitValidationSetResponse(n_points=len(req.validation_X))
 
-    approved, marginal = loo_screen(new_dataset, existing, val_X, val_y, req.model_params, req.threshold)
+
+@app.post("/oracle/rounds/{round_id}/screen", response_model=ScreenResponse)
+def screen(round_id: int, req: ScreenRequest) -> ScreenResponse:
+    """LOO pre-filter (Contribution 3): O(1) model trainings, run before a
+    dataset is accepted for registration.
+
+    Round-scoped, not client-supplied: the validation set and the existing
+    accepted pool both live server-side. A browser client only ever submits
+    the *new* dataset -- trusting a client-supplied validation set or pool
+    would let a contributor manufacture their own approval.
+    """
+    r = _require_round(round_id)
+    if r.validation_X is None or r.validation_y is None:
+        raise HTTPException(409, "validation set not committed yet for this round")
+
+    new_dataset = (np.array(req.new_dataset.X), np.array(req.new_dataset.y))
+    approved, marginal = loo_screen(
+        new_dataset, r.accepted_datasets, r.validation_X, r.validation_y, req.model_params, req.threshold
+    )
+    if approved:
+        r.accepted_datasets.append(new_dataset)
     return ScreenResponse(approved=approved, marginal_auc=marginal, threshold=req.threshold)
 
 

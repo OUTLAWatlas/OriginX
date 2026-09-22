@@ -33,6 +33,8 @@ class Round:
     reward_root: Optional[bytes] = None
     reward_amounts: Optional[Dict[str, int]] = None
     reward_leaves: Optional[List[bytes]] = None
+    validation_y: Optional[Any] = None  # paired with validation_X, sealed via commit-validation-set
+    accepted_datasets: List[Any] = field(default_factory=list)  # (X, y) tuples, grows as LOO approves
 
 
 _rounds: Dict[int, Round] = {}
