@@ -1,0 +1,162 @@
+# Protocol Design: Marketplace, Multi-Contributor Datasets, Two-Sided Disputes
+
+This extends [PRODUCT.md](PRODUCT.md)'s system flow with the mechanics worked out for:
+a real buyer-funded marketplace (not an operator-funded pool), datasets built from
+many individual contributions instead of one owner each, rounds that don't need to
+"wait" for buyers to conclude, and disputes that go both directions (provider *and*
+buyer). It supersedes the informal flow description in PRODUCT.md §"System flow".
+
+Everything here is implementable on top of what's already built (`ContributorRegistry`,
+`ModelRegistry`, `DisputeGame`, `MerkleDistributor`, the oracle's TMC-Shapley + LOO
+screen) — nothing requires a new fairness mechanism beyond Shapley, which stays the
+one thing responsible for dividing money.
+
+## 1. Roles
+
+- **Contributor** — registers a contribution (a chunk of data — "a PR") toward a round's dataset.
+- **Buyer** — pays to use a round's trained model. Funds a shared pool split among that round's contributors.
+- **Operator** — commits the model + validation set, opens a round, triggers Shapley.
+- **Challenger** — any staked party disputing a posted result. Split into two kinds (§7).
+
+## 2. A "dataset" is just a label, not a valuation unit
+
+Multiple people can contribute to what's displayed as one named dataset — like PRs
+landing in a repo. But there is **no nested/hierarchical Shapley**. Every individual
+contribution is its own player in that round's flat TMC-Shapley computation, valued
+directly by its marginal effect on the trained model. This is strictly simpler than
+valuing "the dataset" and then re-splitting internally, and it's more correct: it
+measures each contribution's real effect on what actually matters (model performance),
+not a proxy (effect on the dataset, which is itself only a proxy for model performance).
+
+"Dataset name" is purely a grouping label the frontend/oracle use to show contributors
+their collaborators; it has no on-chain meaning and doesn't change the Shapley math.
+
+## 3. Admission: a two-part gate
+
+A contribution must clear **both** checks to enter a round's Shapley computation.
+They intentionally test different things — conflating them was the bug caught during
+design (an order-biased single metric would unfairly reject great data that happens
+to arrive after the pool is already strong):
+
+1. **Standalone quality** — train/evaluate using *only this contribution* against the
+   round's held-out validation set. `quality_score = 10 × AUC`. Order-independent:
+   scores the data on its own merits, regardless of what else is in the pool yet.
+   - AUC 0.5 (random) → score 5. AUC 0.8 → score 8. This is the number carry-forward
+     and re-admission bars (§5) are measured against.
+2. **Redundancy check** — the existing LOO screen (`oracle/shapley/loo_filter.py`),
+   unchanged: marginal AUC of adding this contribution *on top of the currently
+   accepted pool* must clear the existing small threshold (default `0.005`). Only job:
+   reject near-duplicates. Deliberately lenient — it is not a quality bar.
+
+Both oracle calls already mostly exist: (1) is a new standalone-eval function, a
+strict subset of what `loo_screen` already computes (skip the "existing pool" side);
+(2) is `loo_screen` as-is.
+
+## 4. Locking a round: percentages, not payouts
+
+A round "finalizing" means **its Shapley split is permanently locked**, independent of
+whether any buyer has purchased anything yet:
+
+```
+registration closes → screening (§3) → seed reveal → oracle runs TMC-Shapley
+  → posts each admitted contributor's shareBps (basis points, sums to 10000)
+  → challenge window (provider disputes only, §7) → unchallenged/resolved
+  → shareBps LOCKED forever for this round
+```
+
+A round with zero buyers is not "unresolved" — it's a fully settled listing with a
+locked split and a $0 balance so far. Nothing about finalizing depends on revenue.
+
+## 5. The marketplace: an accrual ledger, not a one-shot pool
+
+Replaces `MerkleDistributor`'s single fixed-pool model (doesn't fit an open-ended buyer
+stream) with a running per-contributor ledger:
+
+- `purchaseAccess(roundId)` — buyer pays; funds enter a short hold (mirrors
+  `DisputeGame.ROUND_DURATION`, 2 days) during which a **buyer dispute** (§7) can be
+  raised against *that specific purchase*.
+- If unchallenged, the purchase releases: for every contributor `c` in the round,
+  `claimable[c] += payment × shareBps[roundId][c] / 10000`.
+- If a buyer dispute resolves in the buyer's favor, that purchase refunds instead of
+  releasing — no clawback of already-distributed funds, because nothing was
+  distributed yet during the hold.
+- Contributors `claim()` their accumulated balance whenever they like, across any
+  number of rounds and any number of buyers, indefinitely.
+
+Real cost tradeoff worth stating plainly: this is O(number of contributors) work per
+purchase (every contributor's balance gets touched), versus `MerkleDistributor`'s O(1)
+claim against a fixed root. It's the right tradeoff for an open-ended revenue stream —
+a fixed Merkle root can't represent "money that hasn't arrived yet."
+
+## 6. Carry-forward across rounds
+
+Nobody re-uploads a file, ever — IPFS CIDs are permanent, reusable references, and a
+contribution only needs to be *screened once*, not re-verified each round.
+
+- **Locked quality score ≥ 8.0** → the contribution auto-carries into every future
+  round's model. No action needed. (This is also the auto-carry bar, not a separate number.)
+- **Below 8.0** → does not carry forward automatically. To get into a later round, the
+  contributor re-submits and must clear the re-admission bar:
+  `new_score ≥ max(old_score + 2.5, 8.0)` — i.e. a 25%-of-scale relative improvement
+  over their own last attempt, *and* the same absolute bar everyone else needed to
+  auto-carry. Whichever floor is stricter wins. (Someone at 5.0 needs 8.0, not 7.5,
+  since 7.5 doesn't clear the absolute floor.)
+- Every re-attempt still runs through the full two-part gate in §3 — the 8.0/2.5 rule
+  governs standalone quality; the redundancy check applies independently as always.
+
+This makes "dataset version 2" cheap to assemble: high-quality history carries forward
+for free, only genuinely new or previously-rejected-but-improved contributions need
+fresh evaluation. Compute per round stays bounded by that round's *new* submissions,
+not the full cumulative history.
+
+## 7. Disputes: two-sided, one mechanism
+
+`DisputeGame`'s actual bisection machinery (Level 1 eval-trace bisection → Level 2
+partial-sum bisection → one on-chain tree traversal) is unchanged and shared by both
+kinds — it's already agnostic to *why* something is being disputed, only *whether a
+specific claimed value is correct*. Add a `DisputeKind` tag and branch the remedy:
+
+| | **Provider dispute** | **Buyer dispute** |
+|---|---|---|
+| Claim | "my locked score/share is too low" | "I paid for a share that was too high" |
+| Raised during | the round's challenge window, before `shareBps` locks (§4) | a purchase's hold window, before that purchase releases (§5) |
+| Resolution mechanism | same bisection + tree-proof proof, unchanged | same bisection + tree-proof proof, unchanged |
+| Remedy on challenger win | recorded value corrected before lock | that specific purchase refunds instead of releasing |
+| Remedy on oracle win | challenger's bond slashed (as today) | challenger's bond slashed (as today) |
+
+No new verification logic — only new bookkeeping for which remedy a resolved dispute
+triggers, applied by the oracle (provider case, before posting `shareBps`) or the
+marketplace contract (buyer case, at purchase-release time).
+
+## 8. Contract-level changes
+
+- **New `ModelMarketplace.sol`**: `purchaseAccess`, `shareBps[roundId][contributor]`
+  (write-once per round), `claimable[contributor]`, `claim()`, purchase hold +
+  release/refund per §5.
+- **`DisputeGame.sol`**: add `DisputeKind { PROVIDER, BUYER }` to `Dispute`; no change
+  to the bisection state machine itself.
+- **`MerkleDistributor.sol`**: superseded by `ModelMarketplace`'s ledger for new
+  rounds; leave as-is for existing test coverage rather than deleting outright.
+- **`ContributorRegistry.sol`**: no structural change — it already maps one address to
+  one registered contribution per round; carry-forward (§6) is oracle/off-chain
+  bookkeeping (which CIDs are already-locked ≥8.0) plus a cheap on-chain re-reference,
+  not a new contract concept.
+
+## 9. Oracle-level changes
+
+- New standalone-quality eval function (§3.1) — subset of existing LOO code path.
+- `finalize-distribution` extended to: read resolved PROVIDER disputes before
+  computing `shareBps`; skip re-screening for auto-carried (≥8.0) contributors; apply
+  the §6 re-admission formula for everyone else.
+- New endpoints: record a buyer purchase and its hold-release/refund outcome; expose
+  a contributor's cumulative claimable balance across rounds.
+
+## 10. Explicitly out of scope for now
+
+- A single dataset as a persistent entity with its own identity across rounds (the
+  "real repo" model) — rejected in favor of round-scoped Shapley + carry-forward,
+  which gets the same practical effect (good data doesn't need re-submission) without
+  needing incremental/warm-start Shapley research.
+- On-chain enforcement of the LOO/standalone-quality gate (still oracle-side, as today
+  — PRODUCT.md already flags this as deferred).
+- Frontend for any of this — no buyer-facing or multi-contributor UI exists yet.
