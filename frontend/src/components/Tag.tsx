@@ -28,7 +28,7 @@ export function Tag({ tagNumber, title, steps, shapleyValue, onSelect }: TagProp
   return (
     <button
       onClick={onSelect}
-      className="group relative flex w-full items-center gap-5 border-b border-rule bg-ground-raised px-5 py-4 text-left transition-colors last:border-b-0 hover:bg-tag-soft/40"
+      className="group relative flex w-full flex-wrap items-center gap-x-5 gap-y-2 border-b border-rule bg-ground-raised px-5 py-4 text-left transition-colors last:border-b-0 hover:bg-tag-soft/40"
     >
       {/* punch-hole motif, corner of the tag */}
       <span className="absolute left-2 top-2 h-2 w-2 rounded-full border border-rule-strong" aria-hidden="true" />
@@ -39,7 +39,7 @@ export function Tag({ tagNumber, title, steps, shapleyValue, onSelect }: TagProp
         </div>
       </div>
 
-      <div className="min-w-0 flex-1">
+      <div className="min-w-[140px] flex-1">
         <div className="truncate text-sm font-medium text-ink">{title}</div>
         <div className="mt-1.5 flex items-center gap-1.5">
           {steps.map((step) => (
@@ -50,7 +50,7 @@ export function Tag({ tagNumber, title, steps, shapleyValue, onSelect }: TagProp
       </div>
 
       {shapleyValue !== undefined && (
-        <div className="tabular shrink-0 text-right text-sm font-medium text-ink">
+        <div className="tabular ml-auto shrink-0 text-right text-sm font-medium text-ink">
           {shapleyValue.toFixed(4)}
           <div className="text-[11px] font-normal text-ink-faint">Shapley score</div>
         </div>

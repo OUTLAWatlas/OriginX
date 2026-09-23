@@ -78,7 +78,7 @@ export function ContributorPortal({ roundId, address, contributorRegistry, onOpe
         <p className="text-sm text-ink-faint">Reading the custody register…</p>
       ) : roundMissing ? (
         <p className="border border-rule bg-ground-raised px-4 py-6 text-sm text-ink-soft">
-          No record for round {roundId} — the oracle has no round with this number.
+          No record for round {roundId}: the oracle has no round with this number.
         </p>
       ) : error ? (
         <div className="border border-tag-ink/30 bg-tag-soft/50 px-4 py-6">
@@ -92,7 +92,7 @@ export function ContributorPortal({ roundId, address, contributorRegistry, onOpe
         </div>
       ) : registered ? (
         <div className="border border-rule">
-          <Tag tagNumber={roundId} title={`Dataset instrument — round ${roundId}`} steps={listSteps} onSelect={onOpenTag} />
+          <Tag tagNumber={roundId} title={`Dataset instrument, round ${roundId}`} steps={listSteps} onSelect={onOpenTag} />
         </div>
       ) : (
         <RegisterDatasetForm

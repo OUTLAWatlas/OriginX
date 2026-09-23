@@ -130,7 +130,7 @@ export function TagDetail({ roundId, address, contributorRegistry, merkleDistrib
           ← Register
         </button>
         <p className="border border-rule bg-ground-raised px-4 py-6 text-sm text-ink-soft">
-          No record for round {roundId} — the oracle has no round with this number. Nothing has been committed or
+          No record for round {roundId}: the oracle has no round with this number. Nothing has been committed or
           computed here, so there's no instrument to show.
         </p>
       </div>
