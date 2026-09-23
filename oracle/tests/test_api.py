@@ -167,6 +167,43 @@ def test_screen_is_round_scoped_and_pool_grows_server_side():
     assert resp.status_code == 200
     assert resp.json()["approved"] is False
     assert resp.json()["marginal_auc"] < 0.005
+    # rejected by redundancy specifically here, not by quality -- same clean
+    # signal as every other draw in this test.
+    assert resp.json()["redundancy_approved"] is False
+    assert resp.json()["quality_approved"] is True
+
+
+def test_screen_applies_the_stricter_carry_forward_bar_to_a_reattempt():
+    # Wiring test for the store-backed contributor ledger (PROTOCOL.md s6):
+    # directly seeds a prior locked score rather than engineering exact AUC
+    # outputs from XGBoost, which would make the test flaky for no benefit --
+    # the threshold arithmetic itself is already covered by
+    # tests/test_quality_gate.py.
+    resp = client.post("/oracle/commit-model", json={"trees": [{"nodeid": 0, "leaf": 1.0}], "max_depth": 6})
+    round_id = resp.json()["round_id"]
+    rng = np.random.default_rng(11)
+
+    val_X = rng.normal(size=(100, 2))
+    val_y = (val_X[:, 0] + val_X[:, 1] > 0).astype(int)
+    client.post(
+        f"/oracle/rounds/{round_id}/commit-validation-set",
+        json={"validation_X": val_X.tolist(), "validation_y": val_y.tolist()},
+    )
+
+    address = "0x000000000000000000000000000000000000cc"
+    store.lock_contributor_score(address, 7.0)  # a prior below-bar attempt
+
+    X = rng.normal(size=(80, 2))
+    y = (X[:, 0] + X[:, 1] > 0).astype(int)
+    resp = client.post(
+        f"/oracle/rounds/{round_id}/screen",
+        json={"new_dataset": {"X": X.tolist(), "y": y.tolist(), "address": address}, "threshold": 0.0},
+    )
+    body = resp.json()
+    # 7.0 + 2.5 = 9.5 (stricter than the flat 8.0 bar) -- the re-admission bar
+    # must reflect the contributor's own prior score, not just the flat floor.
+    assert body["quality_bar"] == 9.5
+    assert store.get_locked_score(address) == (body["quality_score"] if body["quality_approved"] else 7.0)
 
 
 def test_run_shapley_rejects_a_malformed_contributor_address():

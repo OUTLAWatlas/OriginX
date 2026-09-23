@@ -22,6 +22,7 @@ from merkle.eval_trace_tree import build_eval_trace_tree, eval_trace_proof, tupl
 from merkle.partial_sum_tree import build_partial_sum_tree, partial_sum_proof as build_partial_sum_proof
 from merkle.reward_tree import build_reward_tree, reward_proof
 from shapley.loo_filter import loo_screen
+from shapley.quality_gate import admission_bar, standalone_quality_score
 from shapley.rewards import compute_reward_amounts
 from shapley.shap_reporter import shap_report
 from shapley.tmc_shapley import get_permutation, make_xgboost_utility, seed_to_int, tmc_shapley
@@ -32,7 +33,7 @@ from shapley.tree_serializer import (
     model_tree_proof,
     serialize_tree_to_calldata,
 )
-from store import Round, create_round, get_round
+from store import Round, create_round, get_locked_score, get_round, lock_contributor_score
 
 app = FastAPI(title="ShapleyChain Oracle (MVP)")
 ipfs_client = IPFSClient()
@@ -113,9 +114,13 @@ class ScreenRequest(BaseModel):
 
 
 class ScreenResponse(BaseModel):
-    approved: bool
+    approved: bool  # redundancy_approved AND quality_approved
     marginal_auc: float
     threshold: float
+    quality_score: float  # standalone 10*AUC -- PROTOCOL.md s3.1
+    quality_bar: float  # the quality_score this contribution needed to clear
+    quality_approved: bool
+    redundancy_approved: bool
 
 
 class ShapReportResponse(BaseModel):
@@ -309,25 +314,51 @@ def commit_validation_set(round_id: int, req: CommitValidationSetRequest) -> Com
 
 @app.post("/oracle/rounds/{round_id}/screen", response_model=ScreenResponse)
 def screen(round_id: int, req: ScreenRequest) -> ScreenResponse:
-    """LOO pre-filter (Contribution 3): O(1) model trainings, run before a
+    """Two-part admission gate (PROTOCOL.md s3): a contribution must clear
+    both checks to be accepted. O(1) model trainings either way, run before a
     dataset is accepted for registration.
 
     Round-scoped, not client-supplied: the validation set and the existing
     accepted pool both live server-side. A browser client only ever submits
     the *new* dataset -- trusting a client-supplied validation set or pool
     would let a contributor manufacture their own approval.
+
+    1. Redundancy (existing LOO screen): does this add real information on
+       top of what's already accepted, or is it a near-duplicate?
+    2. Standalone quality: is this data good on its own merits, independent
+       of the current pool -- so a top-tier contribution isn't penalized
+       just for arriving after the pool is already strong.
     """
     r = _require_round(round_id)
     if r.validation_X is None or r.validation_y is None:
         raise HTTPException(409, "validation set not committed yet for this round")
 
     new_dataset = (np.array(req.new_dataset.X), np.array(req.new_dataset.y))
-    approved, marginal = loo_screen(
+
+    redundancy_approved, marginal = loo_screen(
         new_dataset, r.accepted_datasets, r.validation_X, r.validation_y, req.model_params, req.threshold
     )
+
+    quality_score = standalone_quality_score(new_dataset, r.validation_X, r.validation_y, req.model_params)
+    prior_score = get_locked_score(req.new_dataset.address) if req.new_dataset.address else None
+    quality_bar = admission_bar(prior_score)
+    quality_approved = quality_score >= quality_bar
+
+    approved = redundancy_approved and quality_approved
     if approved:
         r.accepted_datasets.append(new_dataset)
-    return ScreenResponse(approved=approved, marginal_auc=marginal, threshold=req.threshold)
+        if req.new_dataset.address:
+            lock_contributor_score(req.new_dataset.address, quality_score)
+
+    return ScreenResponse(
+        approved=approved,
+        marginal_auc=marginal,
+        threshold=req.threshold,
+        quality_score=quality_score,
+        quality_bar=quality_bar,
+        quality_approved=quality_approved,
+        redundancy_approved=redundancy_approved,
+    )
 
 
 @app.get("/oracle/rounds/{round_id}/shap-report", response_model=ShapReportResponse)

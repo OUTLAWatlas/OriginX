@@ -40,6 +40,12 @@ class Round:
 _rounds: Dict[int, Round] = {}
 _next_id = 1
 
+# Cross-round contributor quality ledger (PROTOCOL.md s6): the whole point of
+# carry-forward is that a good contributor's standing survives past the round
+# they earned it in, so this deliberately lives outside the per-round Round
+# dataclass above.
+_contributor_scores: Dict[str, float] = {}
+
 
 def create_round(tree_dumps: List[dict], tree_hashes: List[bytes], model_root: bytes, max_depth: int) -> Round:
     global _next_id
@@ -53,8 +59,17 @@ def get_round(round_id: int) -> Round:
     return _rounds[round_id]
 
 
+def lock_contributor_score(address: str, quality_score: float) -> None:
+    _contributor_scores[address] = quality_score
+
+
+def get_locked_score(address: str) -> Optional[float]:
+    return _contributor_scores.get(address)
+
+
 def reset() -> None:
-    """Test-only: clear all rounds between test cases."""
+    """Test-only: clear all rounds (and the contributor ledger) between test cases."""
     global _next_id
     _rounds.clear()
+    _contributor_scores.clear()
     _next_id = 1
