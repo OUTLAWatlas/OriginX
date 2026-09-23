@@ -47,7 +47,7 @@ describe("DisputeGame (synthetic fixture — no real Shapley yet, see M2)", func
     const l1Leaves = tupleHashes.map((h, i) => ethers.keccak256(abiCoder.encode(["uint256", "bytes32"], [i, h])));
     const evalRoot = merkleRoot(l1Leaves);
 
-    await disputeGame.connect(challenger).initiateDispute(evalRoot, 4, { value: MIN_BOND });
+    await disputeGame.connect(challenger).initiateDispute(evalRoot, 4, 0, { value: MIN_BOND }); // 0 = DisputeKind.PROVIDER
     await disputeGame.connect(oracle).respondToDispute(1, { value: MIN_BOND });
     await disputeGame.connect(challenger).bisectL1(1, 2, tupleHashes[2], merkleProof(l1Leaves, 2), true);
     await disputeGame.connect(challenger).bisectL1(1, 1, tupleHashes[1], merkleProof(l1Leaves, 1), true);

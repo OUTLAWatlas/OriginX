@@ -141,7 +141,9 @@ def main() -> None:
     # ---- 5. Initiate + walk the dispute ----
     min_bond = w3.to_wei(MIN_BOND_ETH, "ether")
     total_steps = len(tuple_hashes)
-    dispute_game.functions.initiateDispute(eval_root, total_steps).transact({"from": challenger, "value": min_bond})
+    dispute_game.functions.initiateDispute(eval_root, total_steps, 0).transact(  # 0 = DisputeKind.PROVIDER
+        {"from": challenger, "value": min_bond}
+    )
     dispute_id = 1
     dispute_game.functions.respondToDispute(dispute_id).transact({"from": oracle, "value": min_bond})
     log(f"dispute #{dispute_id} initiated over {total_steps} eval steps; oracle responded")

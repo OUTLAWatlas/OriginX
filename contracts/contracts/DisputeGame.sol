@@ -19,6 +19,15 @@ contract DisputeGame {
         RESOLVED_ORACLE_WINS
     }
 
+    /// @notice Same bisection mechanics resolve either kind -- both are just "is
+    /// this claimed Shapley-derived value correct." Only the remedy differs, and
+    /// that's applied by the caller (oracle for PROVIDER, ModelMarketplace for
+    /// BUYER), not by this contract. See PROTOCOL.md s7.
+    enum DisputeKind {
+        PROVIDER,
+        BUYER
+    }
+
     struct Dispute {
         address challenger;
         address oracle;
@@ -34,6 +43,7 @@ contract DisputeGame {
         uint256 challengerBond;
         uint256 oracleBond;
         GameState state;
+        DisputeKind kind;
     }
 
     ModelRegistry public immutable modelRegistry;
@@ -43,7 +53,7 @@ contract DisputeGame {
     uint256 public constant ROUND_DURATION = 2 days;
     uint256 public constant MIN_BOND = 0.01 ether;
 
-    event DisputeInitiated(uint256 indexed disputeId, address challenger);
+    event DisputeInitiated(uint256 indexed disputeId, address challenger, DisputeKind kind);
     event L1Bisected(uint256 indexed disputeId, uint256 lo, uint256 hi);
     event L1Converged(uint256 indexed disputeId, uint256 disputedStep);
     event L2Committed(uint256 indexed disputeId, bytes32 partialSumRoot);
@@ -55,7 +65,7 @@ contract DisputeGame {
         modelRegistry = ModelRegistry(_modelRegistry);
     }
 
-    function initiateDispute(bytes32 evalTraceMerkleRoot, uint256 totalEvalSteps)
+    function initiateDispute(bytes32 evalTraceMerkleRoot, uint256 totalEvalSteps, DisputeKind kind)
         external
         payable
         returns (uint256 disputeId)
@@ -71,8 +81,16 @@ contract DisputeGame {
         d.deadline = block.timestamp + ROUND_DURATION;
         d.challengerBond = msg.value;
         d.state = GameState.AWAITING_L1;
+        d.kind = kind;
 
-        emit DisputeInitiated(disputeId, msg.sender);
+        emit DisputeInitiated(disputeId, msg.sender, kind);
+    }
+
+    /// @notice Narrow, stable view for other contracts (e.g. ModelMarketplace) to
+    /// check a dispute's outcome without depending on the full Dispute field layout.
+    function disputeChallengerAndState(uint256 disputeId) external view returns (address challenger, GameState state) {
+        Dispute storage d = disputes[disputeId];
+        return (d.challenger, d.state);
     }
 
     function respondToDispute(uint256 disputeId) external payable {
