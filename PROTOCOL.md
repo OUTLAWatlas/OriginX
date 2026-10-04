@@ -182,10 +182,20 @@ the estimator had converged. Committed-seed determinism is a reproducibility
 guarantee, not an accuracy one, and the paper should not let a reader conflate them.
 
 K cannot be forged after the fact, since the evaluation trace is K x n steps and the
-trace root commits to it. What is missing is a floor: the protocol sets no minimum
-K, and `lock-shares` will happily lock a split computed at K=2. Options, unresolved:
-require a minimum K as a round parameter checked at lock time, or publish the split
-with an explicit tolerance instead of as a point estimate.
+trace root commits to it.
+
+**Now gated.** `lock-shares` derives K from the trace length and refuses to lock a
+split whose expected share gap exceeds a tolerance (default 500 bps, requiring
+K>=92). The estimate uses gap ~ 4780/sqrt(K), fitted on the evaluation data to
+within 18% and matching the Monte Carlo rate theory predicts. The caller can raise
+the tolerance to lock an imprecise split deliberately, and the response always
+reports the K and the estimated gap, so an imprecise split is a disclosed choice
+rather than an accident.
+
+The constant was calibrated at n=6 on Adult Income and is a planning heuristic, not
+a per-round guarantee: the real spread depends on how separated that round's
+contributors are. A round needing a true guarantee has to measure its own spread by
+rerunning under several seeds, at K extra trainings per seed.
 
 ## 10. Explicitly out of scope for now
 

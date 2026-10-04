@@ -29,7 +29,10 @@ def _round_with_shapley(monkeypatch, addresses, values):
     r = store.get_round(round_id)
     r.shapley_values = values
     r.contributor_addresses = addresses
-    r.eval_trace_root = b"\x11" * 32
+    r.eval_trace_root = b"r" * 32
+    # K=200 per contributor: comfortably inside the default precision tolerance,
+    # so these tests exercise the dispute gate rather than the K gate.
+    r.tuple_hashes = [b"h" * 32] * (200 * len(addresses))
     return round_id
 
 
@@ -99,3 +102,36 @@ def test_round_where_nobody_contributed_positive_value_is_refused(monkeypatch):
 
     resp = client.post(f"/oracle/rounds/{round_id}/lock-shares")
     assert resp.status_code == 409
+
+
+def test_refuses_to_lock_a_split_computed_at_too_small_a_k(monkeypatch):
+    monkeypatch.setattr(chain, "won_disputes_against", lambda root, kind=None: [])
+    round_id = _round_with_shapley(monkeypatch, [A, B], [0.03, 0.01])
+    # K=4: the evaluation puts the expected share gap well over 2000 bps there.
+    store.get_round(round_id).tuple_hashes = [b"h" * 32] * (4 * 2)
+
+    resp = client.post(f"/oracle/rounds/{round_id}/lock-shares")
+    assert resp.status_code == 409
+    assert "tolerance" in resp.json()["detail"]
+    assert store.get_round(round_id).share_bps is None
+
+
+def test_an_imprecise_split_can_be_locked_deliberately(monkeypatch):
+    monkeypatch.setattr(chain, "won_disputes_against", lambda root, kind=None: [])
+    round_id = _round_with_shapley(monkeypatch, [A, B], [0.03, 0.01])
+    store.get_round(round_id).tuple_hashes = [b"h" * 32] * (4 * 2)
+
+    resp = client.post(f"/oracle/rounds/{round_id}/lock-shares?tolerance_bps=5000")
+    assert resp.status_code == 200
+    # Reported honestly rather than hidden, so the caller owns the choice.
+    assert resp.json()["k_rounds"] == 4
+    assert resp.json()["estimated_bps_gap"] > 2000
+
+
+def test_lock_reports_the_precision_it_locked_at(monkeypatch):
+    monkeypatch.setattr(chain, "won_disputes_against", lambda root, kind=None: [])
+    round_id = _round_with_shapley(monkeypatch, [A, B], [0.03, 0.01])
+
+    body = client.post(f"/oracle/rounds/{round_id}/lock-shares").json()
+    assert body["k_rounds"] == 200
+    assert 300 < body["estimated_bps_gap"] < 400  # 4780/sqrt(200)

@@ -22,6 +22,7 @@ from merkle.eval_trace_tree import build_eval_trace_tree, eval_trace_proof, tupl
 from merkle.partial_sum_tree import build_partial_sum_tree, partial_sum_proof as build_partial_sum_proof
 from merkle.reward_tree import build_reward_tree, reward_proof
 from shapley.loo_filter import loo_screen
+from shapley.precision import DEFAULT_TOLERANCE_BPS, estimated_bps_gap, minimum_k_for
 from shapley.quality_gate import AUTO_CARRY_BAR, admission_bar, standalone_quality_score
 from shapley.rewards import compute_reward_amounts
 from shapley.shap_reporter import shap_report
@@ -174,6 +175,8 @@ class LockSharesResponse(BaseModel):
     share_bps: List[int]
     total_bps: int
     chain_checked: bool  # False when the chain was unreachable and the gate was skipped
+    k_rounds: int
+    estimated_bps_gap: float  # how far this split may sit from exact Shapley
 
 
 class ClaimProofResponse(BaseModel):
@@ -474,7 +477,11 @@ def claim_proof(round_id: int, address: str) -> ClaimProofResponse:
 
 
 @app.post("/oracle/rounds/{round_id}/lock-shares", response_model=LockSharesResponse)
-def lock_shares(round_id: int, require_chain: bool = True) -> LockSharesResponse:
+def lock_shares(
+    round_id: int,
+    require_chain: bool = True,
+    tolerance_bps: float = DEFAULT_TOLERANCE_BPS,
+) -> LockSharesResponse:
     """Returns the (contributors, shareBps) the operator posts to
     ModelMarketplace.postShares, which locks this round's split permanently.
 
@@ -488,6 +495,24 @@ def lock_shares(round_id: int, require_chain: bool = True) -> LockSharesResponse
         raise HTTPException(404, "no Shapley values with contributor addresses yet for this round")
     if r.eval_trace_root is None:
         raise HTTPException(409, "round has no evaluation trace root to check disputes against")
+
+    # Precision gate (PROTOCOL.md s9b). A split computed at too small a K is
+    # arbitrary within hundreds of basis points, and because every such run is
+    # honest and reproducible, no dispute will ever catch it. Locking is
+    # permanent, so the refusal belongs here rather than after the fact.
+    n = len(r.contributor_addresses)
+    k_rounds = len(r.tuple_hashes) // n if r.tuple_hashes and n else 0
+    if k_rounds <= 0:
+        raise HTTPException(409, "round has no evaluation trace, so its K cannot be established")
+    gap = estimated_bps_gap(k_rounds)
+    if gap > tolerance_bps:
+        raise HTTPException(
+            409,
+            f"round {round_id} was computed at K={k_rounds}, whose expected worst-contributor "
+            f"share gap is about {gap:.0f} bps, over the {tolerance_bps:.0f} bps tolerance. "
+            f"Recompute at K>={minimum_k_for(tolerance_bps)}, or pass a higher tolerance_bps "
+            "to lock a split this imprecise deliberately.",
+        )
 
     chain_checked = False
     try:
@@ -521,6 +546,8 @@ def lock_shares(round_id: int, require_chain: bool = True) -> LockSharesResponse
         share_bps=bps,
         total_bps=sum(bps),
         chain_checked=chain_checked,
+        k_rounds=k_rounds,
+        estimated_bps_gap=round(gap, 1),
     )
 
 
