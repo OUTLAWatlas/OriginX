@@ -197,6 +197,25 @@ a per-round guarantee: the real spread depends on how separated that round's
 contributors are. A round needing a true guarantee has to measure its own spread by
 rerunning under several seeds, at K extra trainings per seed.
 
+## 9c. Rounds are now first-class on-chain
+
+Both registries were originally single-instance: `ModelRegistry` held one model
+for the lifetime of the deployment, and `ContributorRegistry` had one global
+registration window with one registration per address, ever. The oracle's rounds
+and the chain's could therefore only correspond for round one, a contributor
+could never contribute twice, and the chain had no way to say "no such round",
+which is what let the portal render unrelated state as though it belonged to a
+round the user typed.
+
+Both are now keyed by round id. `ContributorRegistry` has an explicit
+`openRound`, so `NONE / OPEN / CLOSED` is a real state, and each round keeps its
+own seed, contributor list and window. `ModelRegistry.requireModel(roundId)`
+reverts rather than returning zeroes, which is what used to collapse the
+level-two bisection interval to [0, 0). `DisputeGame` carries the round id a
+dispute is about, checks the model is committed when the dispute opens rather
+than failing halfway through, and `ModelMarketplace` binds a flagged dispute to
+the purchased round by id as well as by trace root.
+
 ## 10. Explicitly out of scope for now
 
 - A single dataset as a persistent entity with its own identity across rounds (the

@@ -18,6 +18,12 @@ describe("DisputeGame timeouts and treasury", function () {
       await ethers.getContractFactory("DisputeGame")
     ).deploy(await modelRegistry.getAddress(), treasury.address);
 
+    // initiateDispute requires the round's model to be committed, so that an
+    // uncommitted round fails up front instead of stranding a dispute later.
+    await modelRegistry
+      .connect(operator)
+      .commitModel(1, ethers.keccak256(ethers.toUtf8Bytes("model")), 2, 1);
+
     const tupleHashes = [0, 1, 2, 3].map((i) => ethers.keccak256(ethers.toUtf8Bytes(`tuple-${i}`)));
     const l1Leaves = tupleHashes.map((h, i) => ethers.keccak256(abiCoder.encode(["uint256", "bytes32"], [i, h])));
     const evalRoot = merkleRoot(l1Leaves);
@@ -27,7 +33,7 @@ describe("DisputeGame timeouts and treasury", function () {
 
   it("refunds the challenger when the oracle never responds", async function () {
     const { challenger, disputeGame, evalRoot } = await deploy();
-    await disputeGame.connect(challenger).initiateDispute(evalRoot, 4, 0, { value: MIN_BOND });
+    await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND });
 
     await expect(disputeGame.resolveTimeout(1)).to.be.revertedWith("DisputeGame: not timed out yet");
 
@@ -46,7 +52,7 @@ describe("DisputeGame timeouts and treasury", function () {
 
   it("gives the game to the oracle when the challenger abandons mid-bisection", async function () {
     const { challenger, oracle, disputeGame, evalRoot } = await deploy();
-    await disputeGame.connect(challenger).initiateDispute(evalRoot, 4, 0, { value: MIN_BOND });
+    await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND });
     await disputeGame.connect(oracle).respondToDispute(1, { value: MIN_BOND });
 
     // L1_BISECTING waits on the challenger, who now walks away.
@@ -65,7 +71,7 @@ describe("DisputeGame timeouts and treasury", function () {
 
   it("gives the game to the challenger when the oracle abandons after converging", async function () {
     const { challenger, oracle, disputeGame, tupleHashes, l1Leaves, evalRoot } = await deploy();
-    await disputeGame.connect(challenger).initiateDispute(evalRoot, 4, 0, { value: MIN_BOND });
+    await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND });
     await disputeGame.connect(oracle).respondToDispute(1, { value: MIN_BOND });
     await disputeGame.connect(challenger).bisectL1(1, 2, tupleHashes[2], merkleProof(l1Leaves, 2), true);
     await disputeGame.connect(challenger).bisectL1(1, 1, tupleHashes[1], merkleProof(l1Leaves, 1), true);
@@ -81,7 +87,7 @@ describe("DisputeGame timeouts and treasury", function () {
 
   it("refuses to resolve a dispute that already finished", async function () {
     const { challenger, disputeGame, evalRoot } = await deploy();
-    await disputeGame.connect(challenger).initiateDispute(evalRoot, 4, 0, { value: MIN_BOND });
+    await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND });
     await time.increase(ROUND_DURATION + 1);
     await disputeGame.resolveTimeout(1);
 
@@ -95,7 +101,7 @@ describe("DisputeGame timeouts and treasury", function () {
 
   it("lets only the treasury sweep the slashed remainder", async function () {
     const { challenger, oracle, treasury, disputeGame, evalRoot } = await deploy();
-    await disputeGame.connect(challenger).initiateDispute(evalRoot, 4, 0, { value: MIN_BOND });
+    await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND });
     await disputeGame.connect(oracle).respondToDispute(1, { value: MIN_BOND });
     await time.increase(ROUND_DURATION + 1);
     await disputeGame.resolveTimeout(1);
@@ -118,7 +124,7 @@ describe("DisputeGame timeouts and treasury", function () {
 
   it("does not let a resolved dispute pay its bonds out twice", async function () {
     const { challenger, oracle, disputeGame, evalRoot } = await deploy();
-    await disputeGame.connect(challenger).initiateDispute(evalRoot, 4, 0, { value: MIN_BOND });
+    await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND });
     await disputeGame.connect(oracle).respondToDispute(1, { value: MIN_BOND });
     await time.increase(ROUND_DURATION + 1);
     await disputeGame.resolveTimeout(1);

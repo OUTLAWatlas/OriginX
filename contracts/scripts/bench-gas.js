@@ -73,7 +73,7 @@ async function runDispute(traceSteps, nTrees) {
   const treeHashes = trees.map((t) => ethers.keccak256(t));
   const modelLeaves = treeHashes.map((h, i) => ethers.keccak256(abiCoder.encode(["uint256", "bytes32"], [i, h])));
   const modelRoot = merkleRoot(modelLeaves);
-  await (await modelRegistry.connect(operator).commitModel(modelRoot, nTrees, 6)).wait();
+  await (await modelRegistry.connect(operator).commitModel(1, modelRoot, nTrees, 6)).wait();
 
   const inputX = ethers.hexlify(Buffer.from([0, 0]));
   const inputXHash = ethers.keccak256(inputX);
@@ -87,7 +87,7 @@ async function runDispute(traceSteps, nTrees) {
   const gas = { initiate: 0, respond: 0, bisectL1: [], commitL2: 0, bisectL2: [], submitTreeProof: 0 };
 
   gas.initiate = await gasOf(
-    disputeGame.connect(challenger).initiateDispute(evalRoot, traceSteps, 0, { value: MIN_BOND })
+    disputeGame.connect(challenger).initiateDispute(1, evalRoot, traceSteps, 0, { value: MIN_BOND })
   );
   const id = 1;
   gas.respond = await gasOf(disputeGame.connect(oracle).respondToDispute(id, { value: MIN_BOND }));

@@ -42,7 +42,7 @@ export function ContributorPortal({ roundId, address, contributorRegistry, onOpe
           setLoading(false);
           return;
         }
-        return fetchContributorInfo(contributorRegistry, address).then((info) => {
+        return fetchContributorInfo(contributorRegistry, roundId, address).then((info) => {
           if (!cancelled) {
             setRegistered(info.isRegistered);
             setLoading(false);

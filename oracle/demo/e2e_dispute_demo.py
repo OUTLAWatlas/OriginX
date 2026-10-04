@@ -38,6 +38,7 @@ SEED_HEX = "0x" + "cd" * 32
 K_ROUNDS = 6
 N_CONTRIBUTORS = 3
 MIN_BOND_ETH = 0.01
+ROUND_ID = 1
 
 
 def log(msg: str) -> None:
@@ -106,7 +107,7 @@ def main() -> None:
     # ---- 2. Serialize + commit the model on-chain ----
     model_root, tree_hashes = build_model_tree(tree_dumps)
     model_registry = deploy(w3, operator, load_artifact("ModelRegistry"), operator)
-    model_registry.functions.commitModel(model_root, len(tree_dumps), 6).transact({"from": operator})
+    model_registry.functions.commitModel(ROUND_ID, model_root, len(tree_dumps), 6).transact({"from": operator})
     log(f"ModelRegistry @ {model_registry.address}: committed {len(tree_dumps)}-tree model root")
 
     dispute_game = deploy(w3, operator, load_artifact("DisputeGame"), model_registry.address, operator)
@@ -141,7 +142,7 @@ def main() -> None:
     # ---- 5. Initiate + walk the dispute ----
     min_bond = w3.to_wei(MIN_BOND_ETH, "ether")
     total_steps = len(tuple_hashes)
-    dispute_game.functions.initiateDispute(eval_root, total_steps, 0).transact(  # 0 = DisputeKind.PROVIDER
+    dispute_game.functions.initiateDispute(ROUND_ID, eval_root, total_steps, 0).transact(  # 0 = PROVIDER
         {"from": challenger, "value": min_bond}
     )
     dispute_id = 1

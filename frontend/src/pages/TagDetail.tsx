@@ -73,8 +73,8 @@ export function TagDetail({ roundId, address, contributorRegistry, merkleDistrib
 
       try {
         const [info, status, claimedNow] = await Promise.all([
-          fetchContributorInfo(contributorRegistry, address),
-          fetchRegistryStatus(contributorRegistry),
+          fetchContributorInfo(contributorRegistry, roundId, address),
+          fetchRegistryStatus(contributorRegistry, roundId),
           merkleDistributor.claimed(address) as Promise<boolean>,
         ]);
         if (cancelled) return;

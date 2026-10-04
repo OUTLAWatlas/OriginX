@@ -23,24 +23,22 @@ async function main() {
   const [operator] = await ethers.getSigners();
   const registry = await ethers.getContractAt("ModelRegistry", addresses.ModelRegistry, operator);
 
-  if (await registry.modelLocked()) {
-    const existing = await registry.model();
+  if (await registry.isCommitted(ROUND_ID)) {
+    const existing = await registry.models(ROUND_ID);
     if (existing.merkleRoot.toLowerCase() === round.model_root.toLowerCase()) {
       console.log(`already committed: ${existing.nTrees} trees, root ${existing.merkleRoot}`);
       return;
     }
-    // ModelRegistry locks one model per deployment by design, so a second
-    // round needs its own ModelRegistry rather than overwriting this one.
+    // A round's model is write-once; a different model means a different round.
     throw new Error(
-      `ModelRegistry already holds a different model (${existing.merkleRoot}). ` +
-        "Redeploy to commit a different round's model.",
+      `round ${ROUND_ID} already holds a different model (${existing.merkleRoot}).`,
     );
   }
 
-  const tx = await registry.commitModel(round.model_root, round.n_trees, 6);
+  const tx = await registry.commitModel(ROUND_ID, round.model_root, round.n_trees, 6);
   await tx.wait();
 
-  const committed = await registry.model();
+  const committed = await registry.models(ROUND_ID);
   console.log(`committed round ${ROUND_ID}: ${committed.nTrees} trees, root ${committed.merkleRoot}`);
 }
 

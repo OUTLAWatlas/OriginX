@@ -31,6 +31,7 @@ export interface DisputeState {
   l2Lo: number;
   l2Hi: number;
   isolatedTreeIdx: number;
+  roundId: number;
   state: GameState;
   kind: number;
   challengerBond: bigint;
@@ -50,6 +51,7 @@ export async function fetchDispute(game: Contract, id: number): Promise<DisputeS
     l2Lo: Number(d.l2Lo),
     l2Hi: Number(d.l2Hi),
     isolatedTreeIdx: Number(d.isolatedTreeIdx),
+    roundId: Number(d.roundId),
     state: GAME_STATES[Number(d.state)],
     kind: Number(d.kind),
     challengerBond: d.challengerBond,
@@ -63,11 +65,12 @@ export async function latestDisputeId(game: Contract): Promise<number> {
 
 export async function initiateDispute(
   game: Contract,
+  roundId: number,
   evalTraceRoot: string,
   totalSteps: number,
   kind: number,
 ): Promise<number> {
-  await (await game.initiateDispute(evalTraceRoot, totalSteps, kind, { value: MIN_BOND })).wait();
+  await (await game.initiateDispute(roundId, evalTraceRoot, totalSteps, kind, { value: MIN_BOND })).wait();
   return latestDisputeId(game);
 }
 

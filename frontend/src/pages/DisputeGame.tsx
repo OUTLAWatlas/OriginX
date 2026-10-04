@@ -236,7 +236,7 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
               onClick={() =>
                 step("opening", async () => {
                   const { asChallenger } = games();
-                  const id = await initiateDispute(asChallenger, round.eval_trace_root!, round.n_steps!, PROVIDER_DISPUTE);
+                  const id = await initiateDispute(asChallenger, roundId, round.eval_trace_root!, round.n_steps!, PROVIDER_DISPUTE);
                   return `Dispute #${id} opened over ${round.n_steps} trace steps.`;
                 })
               }
@@ -334,7 +334,7 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
             onClick={() =>
               step("opening", async () => {
                 const { asChallenger } = games();
-                const id = await initiateDispute(asChallenger, round.eval_trace_root!, round.n_steps!, PROVIDER_DISPUTE);
+                const id = await initiateDispute(asChallenger, roundId, round.eval_trace_root!, round.n_steps!, PROVIDER_DISPUTE);
                 setCommitment(null);
                 return `Dispute #${id} opened over ${round.n_steps} trace steps.`;
               })

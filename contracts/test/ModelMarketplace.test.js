@@ -136,7 +136,7 @@ describe("ModelMarketplace", function () {
       );
       const modelRoot = merkleRoot(modelLeaves);
 
-      await modelRegistry.connect(operator).commitModel(modelRoot, 2, 1);
+      await modelRegistry.connect(operator).commitModel(ROUND_ID, modelRoot, 2, 1);
 
       const inputX = ethers.hexlify(Buffer.from([0, 0]));
       const inputXHash = ethers.keccak256(inputX);
@@ -146,7 +146,7 @@ describe("ModelMarketplace", function () {
       const evalRoot = merkleRoot(l1Leaves);
 
       const oracle = operator; // any second signer works as the responding "oracle"
-      await disputeGame.connect(buyer).initiateDispute(evalRoot, 4, disputeKind, { value: MIN_BOND });
+      await disputeGame.connect(buyer).initiateDispute(ROUND_ID, evalRoot, 4, disputeKind, { value: MIN_BOND });
       const disputeId = 1;
       await disputeGame.connect(oracle).respondToDispute(disputeId, { value: MIN_BOND });
       await disputeGame.connect(buyer).bisectL1(disputeId, 2, tupleHashes[2], merkleProof(l1Leaves, 2), true);

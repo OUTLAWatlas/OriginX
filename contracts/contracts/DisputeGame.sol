@@ -31,6 +31,7 @@ contract DisputeGame {
     struct Dispute {
         address challenger;
         address oracle;
+        uint256 roundId;
         bytes32 evalTraceMerkleRoot;
         uint256 l1Lo;
         uint256 l1Hi;
@@ -72,17 +73,22 @@ contract DisputeGame {
         treasury = _treasury;
     }
 
-    function initiateDispute(bytes32 evalTraceMerkleRoot, uint256 totalEvalSteps, DisputeKind kind)
-        external
-        payable
-        returns (uint256 disputeId)
-    {
+    function initiateDispute(
+        uint256 roundId,
+        bytes32 evalTraceMerkleRoot,
+        uint256 totalEvalSteps,
+        DisputeKind kind
+    ) external payable returns (uint256 disputeId) {
         require(msg.value >= MIN_BOND, "DisputeGame: insufficient challenger bond");
         require(totalEvalSteps > 0, "DisputeGame: empty trace");
+        // Fail here rather than at commitL2, where an uncommitted model used to
+        // collapse the level-two interval to [0, 0) and strand the dispute.
+        require(modelRegistry.isCommitted(roundId), "DisputeGame: round has no committed model");
 
         disputeId = ++disputeCount;
         Dispute storage d = disputes[disputeId];
         d.challenger = msg.sender;
+        d.roundId = roundId;
         d.evalTraceMerkleRoot = evalTraceMerkleRoot;
         d.l1Hi = totalEvalSteps;
         d.deadline = block.timestamp + ROUND_DURATION;
@@ -106,10 +112,16 @@ contract DisputeGame {
     function disputeSummary(uint256 disputeId)
         external
         view
-        returns (address challenger, GameState state, bytes32 evalTraceMerkleRoot, DisputeKind kind)
+        returns (
+            address challenger,
+            GameState state,
+            bytes32 evalTraceMerkleRoot,
+            DisputeKind kind,
+            uint256 roundId
+        )
     {
         Dispute storage d = disputes[disputeId];
-        return (d.challenger, d.state, d.evalTraceMerkleRoot, d.kind);
+        return (d.challenger, d.state, d.evalTraceMerkleRoot, d.kind, d.roundId);
     }
 
     /// @notice Which party the game is waiting on, and so who forfeits on timeout.
@@ -214,7 +226,8 @@ contract DisputeGame {
         require(d.state == GameState.AWAITING_L2_COMMIT, "DisputeGame: wrong state");
         require(msg.sender == d.oracle, "DisputeGame: only oracle");
 
-        (, uint256 nTrees,) = modelRegistry.model();
+        (, uint256 nTrees) = modelRegistry.requireModel(d.roundId);
+        require(nTrees > 1, "DisputeGame: a single-tree model cannot be bisected");
 
         d.partialSumMerkleRoot = partialSumMerkleRoot;
         d.l2Hi = nTrees;
@@ -276,7 +289,7 @@ contract DisputeGame {
 
         bytes32 treeHash = keccak256(treeParams);
         bytes32 treeLeaf = keccak256(abi.encode(d.isolatedTreeIdx, treeHash));
-        (bytes32 modelRoot,,) = modelRegistry.model();
+        (bytes32 modelRoot,) = modelRegistry.requireModel(d.roundId);
         require(
             MerkleProof.verify(modelMerkleProof, modelRoot, treeLeaf), "DisputeGame: tree not in committed model"
         );

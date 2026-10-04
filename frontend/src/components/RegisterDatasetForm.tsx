@@ -99,7 +99,7 @@ export function RegisterDatasetForm({ roundId, address, contributorRegistry, onR
 
     try {
       setStage({ name: "registering" });
-      const tx = await contributorRegistry.registerContributor(datasetHash, ipfsCid, {
+      const tx = await contributorRegistry.registerContributor(roundId, datasetHash, ipfsCid, {
         value: parseEther("0.01"),
       });
       await tx.wait();

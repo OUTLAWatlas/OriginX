@@ -8,8 +8,12 @@ export interface ContributorInfo {
   isRegistered: boolean;
 }
 
-export async function fetchContributorInfo(registry: Contract, address: string): Promise<ContributorInfo> {
-  const info = await registry.contributors(address);
+export async function fetchContributorInfo(
+  registry: Contract,
+  roundId: number,
+  address: string,
+): Promise<ContributorInfo> {
+  const info = await registry.contributors(roundId, address);
   return {
     datasetHash: info.datasetHash,
     ipfsCID: info.ipfsCID,
@@ -20,13 +24,18 @@ export async function fetchContributorInfo(registry: Contract, address: string):
 }
 
 export interface RegistryStatus {
+  roundExists: boolean;
   registrationOpen: boolean;
   seed: string;
 }
 
-export async function fetchRegistryStatus(registry: Contract): Promise<RegistryStatus> {
-  const [registrationOpen, seed] = await Promise.all([registry.registrationOpen(), registry.seed()]);
-  return { registrationOpen, seed };
+export async function fetchRegistryStatus(registry: Contract, roundId: number): Promise<RegistryStatus> {
+  const [roundExists, registrationOpen, seed] = await Promise.all([
+    registry.roundExists(roundId),
+    registry.registrationOpen(roundId),
+    registry.seed(roundId),
+  ]);
+  return { roundExists, registrationOpen, seed };
 }
 
 // Only attach a timestamp to a custody step when one is genuinely available

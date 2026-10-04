@@ -115,7 +115,9 @@ contract ModelMarketplace {
         require(msg.sender == p.buyer, "ModelMarketplace: not buyer");
         require(block.timestamp < p.releaseAt, "ModelMarketplace: hold already expired");
 
-        (address challenger,, bytes32 root, DisputeGame.DisputeKind kind) = disputeGame.disputeSummary(disputeId);
+        (address challenger,, bytes32 root, DisputeGame.DisputeKind kind, uint256 disputedRound) =
+            disputeGame.disputeSummary(disputeId);
+        require(disputedRound == p.roundId, "ModelMarketplace: dispute is about a different round");
         require(challenger == msg.sender, "ModelMarketplace: not the challenger on that dispute");
         // Without these two checks a buyer could purchase one round, win a
         // dispute about a different round, and have this purchase refunded while
