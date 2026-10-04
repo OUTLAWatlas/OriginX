@@ -28,7 +28,12 @@ export async function connectWallet(): Promise<ConnectedWallet> {
   }
 
   if (import.meta.env.DEV) {
-    const provider = new JsonRpcProvider(DEV_RPC_URL);
+    // ethers caches RPC reads for 250ms, including the account nonce. Against a
+    // local chain that mines instantly, two transactions sent back to back (an
+    // ERC20 approve then the call that spends it) both get the cached nonce and
+    // the second reverts as NONCE_EXPIRED. Nothing is gained by caching reads
+    // from a node on localhost, so switch it off.
+    const provider = new JsonRpcProvider(DEV_RPC_URL, undefined, { cacheTimeout: -1 });
     const signer = new Wallet(DEV_FALLBACK_KEY, provider);
     return { provider, signer, address: await signer.getAddress(), isDevFallback: true };
   }

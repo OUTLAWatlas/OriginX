@@ -21,6 +21,8 @@ export interface RoundStatus {
   eval_trace_root: string | null;
   n_steps: number | null;
   reward_distribution_posted: boolean;
+  share_bps: Record<string, number> | null;
+  shares_locked: boolean;
 }
 
 export interface ShapReport {

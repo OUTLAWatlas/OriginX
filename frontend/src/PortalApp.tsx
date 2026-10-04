@@ -3,12 +3,13 @@ import type { Contract } from "ethers";
 import { Link } from "react-router-dom";
 
 import { ConnectWallet } from "./components/ConnectWallet";
-import { contributorRegistry, merkleDistributor } from "./lib/contracts";
+import { contributorRegistry, merkleDistributor, modelMarketplace, rewardToken } from "./lib/contracts";
 import { connectWallet, type ConnectedWallet } from "./lib/wallet";
+import { Marketplace } from "./pages/Marketplace";
 import { ContributorPortal } from "./pages/ContributorPortal";
 import { TagDetail } from "./pages/TagDetail";
 
-type View = "register" | "detail";
+type View = "register" | "detail" | "market";
 
 export default function PortalApp() {
   const [wallet, setWallet] = useState<ConnectedWallet | null>(null);
@@ -19,6 +20,8 @@ export default function PortalApp() {
 
   const registry: Contract | null = useMemo(() => (wallet ? contributorRegistry(wallet.signer) : null), [wallet]);
   const distributor: Contract | null = useMemo(() => (wallet ? merkleDistributor(wallet.signer) : null), [wallet]);
+  const marketplace: Contract | null = useMemo(() => (wallet ? modelMarketplace(wallet.signer) : null), [wallet]);
+  const token: Contract | null = useMemo(() => (wallet ? rewardToken(wallet.signer) : null), [wallet]);
 
   async function handleConnect() {
     setConnecting(true);
@@ -42,6 +45,22 @@ export default function PortalApp() {
           <p className="truncate text-xs text-ink-faint">Provenance Ledger: contributor portal</p>
         </div>
         <div className="flex items-center gap-5">
+          <nav className="flex items-center gap-1 text-xs">
+            {([["register", "Register"], ["market", "Marketplace"]] as const).map(([key, label]) => (
+              <button
+                key={key}
+                onClick={() => setView(key)}
+                className={
+                  (view === key || (key === "register" && view === "detail")
+                    ? "border-ink bg-ink text-ground "
+                    : "border-rule text-ink-soft hover:border-ink hover:text-ink ") +
+                  "rounded-sm border px-2.5 py-1 font-medium transition-colors"
+                }
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
           <label className="flex items-center gap-2 text-xs text-ink-faint">
             Round
             <input
@@ -64,10 +83,12 @@ export default function PortalApp() {
       <main className="mx-auto max-w-2xl px-6 py-10">
         {connectError && <p className="mb-4 text-sm text-tag-ink">{connectError}</p>}
 
-        {!wallet || !registry || !distributor ? (
+        {!wallet || !registry || !distributor || !marketplace || !token ? (
           <div className="border border-dashed border-rule-strong px-6 py-16 text-center">
             <p className="text-sm text-ink-soft">Connect a wallet to open or review your custody chain.</p>
           </div>
+        ) : view === "market" ? (
+          <Marketplace roundId={roundId} address={wallet.address} marketplace={marketplace!} token={token!} />
         ) : view === "register" ? (
           <ContributorPortal
             roundId={roundId}
