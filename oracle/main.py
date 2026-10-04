@@ -35,6 +35,7 @@ from shapley.tree_serializer import (
     model_tree_proof,
     serialize_tree_to_calldata,
 )
+import auth
 import chain
 from store import (
     Round,
@@ -64,6 +65,7 @@ def _require_round(round_id: int) -> Round:
 
 
 class CommitModelRequest(BaseModel):
+    operator_signature: Optional[str] = None
     trees: List[dict]  # XGBoost get_dump(dump_format="json") entries, already parsed
     max_depth: int = 6
 
@@ -82,6 +84,7 @@ class ContributorData(BaseModel):
 
 
 class RunShapleyRequest(BaseModel):
+    operator_signature: Optional[str] = None
     seed_hex: str
     # Supplied inline for the low-level/synthetic path (the dispute demo). Set
     # use_registered_set instead to value the round's real screened + carried
@@ -113,6 +116,7 @@ class CommitPartialSumsResponse(BaseModel):
 
 
 class CommitValidationSetRequest(BaseModel):
+    operator_signature: Optional[str] = None
     validation_X: List[List[float]]
     validation_y: List[int]
 
@@ -125,6 +129,15 @@ class ScreenRequest(BaseModel):
     new_dataset: ContributorData
     model_params: dict = {"n_estimators": 20, "max_depth": 3, "learning_rate": 0.3}
     threshold: float = 0.005
+    # Signature over auth.contributor_message(round_id, dataset_hash). Required
+    # whenever new_dataset.address is set, because an approved screening writes
+    # to that address's ledger record.
+    signature: Optional[str] = None
+
+
+class ScreeningChallengeResponse(BaseModel):
+    dataset_hash: str
+    message: str
 
 
 class ScreenResponse(BaseModel):
@@ -148,6 +161,7 @@ class UploadDatasetResponse(BaseModel):
 
 
 class FinalizeDistributionRequest(BaseModel):
+    operator_signature: Optional[str] = None
     total_reward_wei: str  # decimal string -- avoids float precision loss over the wire
 
 
@@ -190,6 +204,7 @@ class ClaimProofResponse(BaseModel):
 
 @app.post("/oracle/commit-model", response_model=CommitModelResponse)
 def commit_model(req: CommitModelRequest) -> CommitModelResponse:
+    auth.require_operator("commit-model", 0, req.operator_signature)
     model_root, tree_hashes = build_model_tree(req.trees)
     r = create_round(req.trees, tree_hashes, model_root, req.max_depth)
     return CommitModelResponse(
@@ -202,6 +217,7 @@ def commit_model(req: CommitModelRequest) -> CommitModelResponse:
 
 @app.post("/oracle/rounds/{round_id}/run-shapley", response_model=RunShapleyResponse)
 def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
+    auth.require_operator("run-shapley", round_id, req.operator_signature)
     r = _require_round(round_id)
 
     if req.use_registered_set:
@@ -359,6 +375,7 @@ def tree_params(round_id: int, tree_index: int) -> dict:
 
 @app.post("/oracle/rounds/{round_id}/commit-validation-set", response_model=CommitValidationSetResponse)
 def commit_validation_set(round_id: int, req: CommitValidationSetRequest) -> CommitValidationSetResponse:
+    auth.require_operator("commit-validation-set", round_id, req.operator_signature)
     """Seals the round's held-out validation set (doc Attack Vector 1: this
     must happen before registration/screening opens, and never changes after).
     """
@@ -366,6 +383,22 @@ def commit_validation_set(round_id: int, req: CommitValidationSetRequest) -> Com
     r.validation_X = np.array(req.validation_X)
     r.validation_y = np.array(req.validation_y)
     return CommitValidationSetResponse(n_points=len(req.validation_X))
+
+
+@app.post("/oracle/rounds/{round_id}/screening-challenge", response_model=ScreeningChallengeResponse)
+def screening_challenge(round_id: int, req: ContributorData) -> ScreeningChallengeResponse:
+    """The exact message a contributor must sign to submit this dataset.
+
+    The oracle states it rather than the client deriving it. The digest is taken
+    over Python's canonical JSON, and reproducing those bytes in JavaScript is a
+    trap: the separators differ and 1.0 renders as 1, so a client-side
+    reimplementation would hash different bytes and every signature would fail
+    for reasons nobody could see. Binding is unaffected: the digest still covers
+    the submitted data, so a signature cannot be replayed onto different data.
+    """
+    _require_round(round_id)
+    digest = _hex(dataset_hash(canonical_dataset_bytes(req.X, req.y)))
+    return ScreeningChallengeResponse(dataset_hash=digest, message=auth.contributor_message(round_id, digest))
 
 
 @app.post("/oracle/rounds/{round_id}/screen", response_model=ScreenResponse)
@@ -391,20 +424,31 @@ def screen(round_id: int, req: ScreenRequest) -> ScreenResponse:
 
     new_dataset = (np.array(req.new_dataset.X), np.array(req.new_dataset.y))
 
+    # An approved screening writes to the address's ledger record, replacing
+    # whatever it carried forward. Prove control of it before touching it.
+    address = None
+    if req.new_dataset.address:
+        digest = _hex(dataset_hash(canonical_dataset_bytes(req.new_dataset.X, req.new_dataset.y)))
+        address = auth.require_address_ownership(
+            req.new_dataset.address,
+            auth.contributor_message(round_id, digest),
+            req.signature,
+        )
+
     redundancy_approved, marginal = loo_screen(
         new_dataset, r.accepted_datasets, r.validation_X, r.validation_y, req.model_params, req.threshold
     )
 
     quality_score = standalone_quality_score(new_dataset, r.validation_X, r.validation_y, req.model_params)
-    prior_score = get_locked_score(req.new_dataset.address) if req.new_dataset.address else None
+    prior_score = get_locked_score(address) if address else None
     quality_bar = admission_bar(prior_score)
     quality_approved = quality_score >= quality_bar
 
     approved = redundancy_approved and quality_approved
     if approved:
         r.accepted_datasets.append(new_dataset)
-        if req.new_dataset.address:
-            lock_contributor_score(req.new_dataset.address, quality_score, new_dataset, round_id)
+        if address:
+            lock_contributor_score(address, quality_score, new_dataset, round_id)
 
     return ScreenResponse(
         approved=approved,
@@ -439,6 +483,7 @@ def upload_dataset(req: ContributorData) -> UploadDatasetResponse:
 
 @app.post("/oracle/rounds/{round_id}/finalize-distribution", response_model=FinalizeDistributionResponse)
 def finalize_distribution(round_id: int, req: FinalizeDistributionRequest) -> FinalizeDistributionResponse:
+    auth.require_operator("finalize-distribution", round_id, req.operator_signature)
     """Converts Shapley values into proportional reward amounts and builds
     the Merkle tree MerkleDistributor.postDistribution commits on-chain."""
     r = _require_round(round_id)
@@ -481,6 +526,7 @@ def lock_shares(
     round_id: int,
     require_chain: bool = True,
     tolerance_bps: float = DEFAULT_TOLERANCE_BPS,
+    operator_signature: Optional[str] = None,
 ) -> LockSharesResponse:
     """Returns the (contributors, shareBps) the operator posts to
     ModelMarketplace.postShares, which locks this round's split permanently.
@@ -490,6 +536,7 @@ def lock_shares(
     contradicted on-chain; it does not say what the correct value is. So the
     round is not patched with a guess, it is refused: recompute and re-post.
     """
+    auth.require_operator("lock-shares", round_id, operator_signature)
     r = _require_round(round_id)
     if r.shapley_values is None or r.contributor_addresses is None:
         raise HTTPException(404, "no Shapley values with contributor addresses yet for this round")

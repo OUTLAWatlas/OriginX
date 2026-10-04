@@ -97,6 +97,7 @@ export function ContributorPortal({ roundId, address, contributorRegistry, onOpe
       ) : (
         <RegisterDatasetForm
           roundId={roundId}
+          address={address}
           contributorRegistry={contributorRegistry}
           onRegistered={() => setRefreshKey((k) => k + 1)}
         />

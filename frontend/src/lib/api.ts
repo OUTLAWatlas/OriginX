@@ -1,5 +1,10 @@
 // Thin typed client over the oracle's HTTP API (proxied at /api -> :8000 in dev).
 
+export interface ScreeningChallenge {
+  dataset_hash: string;
+  message: string;
+}
+
 export interface ScreenResult {
   approved: boolean;
   marginal_auc: number;
@@ -79,14 +84,29 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export interface Dataset {
+  /** Set when the contribution should be recorded against a contributor. */
+  address?: string;
   X: number[][];
   y: number[];
 }
 
-export function screenDataset(roundId: number, newDataset: Dataset, threshold = 0.005): Promise<ScreenResult> {
+export function screenDataset(
+  roundId: number,
+  newDataset: Dataset,
+  threshold = 0.005,
+  signature?: string,
+): Promise<ScreenResult> {
   return request(`/oracle/rounds/${roundId}/screen`, {
     method: "POST",
-    body: JSON.stringify({ new_dataset: newDataset, threshold }),
+    body: JSON.stringify({ new_dataset: newDataset, threshold, signature }),
+  });
+}
+
+/** The exact message the oracle wants signed for this dataset. */
+export function getScreeningChallenge(roundId: number, dataset: Dataset): Promise<ScreeningChallenge> {
+  return request(`/oracle/rounds/${roundId}/screening-challenge`, {
+    method: "POST",
+    body: JSON.stringify(dataset),
   });
 }
 

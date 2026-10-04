@@ -2,9 +2,10 @@ import { useRef, useState } from "react";
 import type { Contract } from "ethers";
 import { parseEther } from "ethers";
 
-import { screenDataset, uploadDataset } from "../lib/api";
+import { getScreeningChallenge, screenDataset, uploadDataset } from "../lib/api";
 import type { Dataset } from "../lib/api";
 import { csvToDataset } from "../lib/csv";
+import { signScreening } from "../lib/sign";
 import { Stamp } from "./Stamp";
 
 type Stage =
@@ -22,11 +23,12 @@ type Stage =
 
 interface RegisterDatasetFormProps {
   roundId: number;
+  address: string;
   contributorRegistry: Contract;
   onRegistered: () => void;
 }
 
-export function RegisterDatasetForm({ roundId, contributorRegistry, onRegistered }: RegisterDatasetFormProps) {
+export function RegisterDatasetForm({ roundId, address, contributorRegistry, onRegistered }: RegisterDatasetFormProps) {
   const [stage, setStage] = useState<Stage>({ name: "idle" });
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -45,7 +47,18 @@ export function RegisterDatasetForm({ roundId, contributorRegistry, onRegistered
     const { dataset, fileName } = stage;
     setStage({ name: "screening", dataset, fileName });
     try {
-      const result = await screenDataset(roundId, dataset);
+      // Screening writes to this address's ledger record, so the oracle will
+      // not accept it without proof the address consented. The oracle states
+      // the message rather than the client deriving it: the digest is over
+      // Python's canonical JSON and reproducing those bytes here would be a
+      // silent source of signature failures.
+      // Carry the address: without it the oracle screens the data but records
+      // nothing against the contributor, so nothing can ever carry forward.
+      const attributed = { ...dataset, address };
+      const challenge = await getScreeningChallenge(roundId, attributed);
+      const signer = contributorRegistry.runner as unknown as Parameters<typeof signScreening>[0];
+      const signature = await signScreening(signer, roundId, challenge.dataset_hash);
+      const result = await screenDataset(roundId, attributed, 0.005, signature);
       if (result.approved) {
         setStage({ name: "approved", dataset, fileName, marginalAuc: result.marginal_auc });
       } else {

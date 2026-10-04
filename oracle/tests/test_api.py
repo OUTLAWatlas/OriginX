@@ -190,7 +190,7 @@ def test_screen_applies_the_stricter_carry_forward_bar_to_a_reattempt():
         json={"validation_X": val_X.tolist(), "validation_y": val_y.tolist()},
     )
 
-    address = "0x000000000000000000000000000000000000cc"
+    address = "0x90F79bf6EB2c4f870365E785982E1f101E93b906"  # Hardhat account #3
     # a prior below-bar attempt; the dataset rides along because carry-forward
     # needs the data, not just the score (PROTOCOL.md s6)
     prior = (np.zeros((4, 2)), np.array([0, 1, 0, 1]))

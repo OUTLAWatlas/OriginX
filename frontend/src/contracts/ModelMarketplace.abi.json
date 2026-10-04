@@ -259,6 +259,11 @@
         "internalType": "uint256[]",
         "name": "bps",
         "type": "uint256[]"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "evalTraceRoot",
+        "type": "bytes32"
       }
     ],
     "name": "postShares",
@@ -366,6 +371,25 @@
         "internalType": "address",
         "name": "",
         "type": "address"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "name": "roundEvalTraceRoot",
+    "outputs": [
+      {
+        "internalType": "bytes32",
+        "name": "",
+        "type": "bytes32"
       }
     ],
     "stateMutability": "view",
