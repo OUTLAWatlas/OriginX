@@ -161,8 +161,11 @@ re-post.
   lock a round that lost a provider dispute. Reads dispute state from the chain itself
   rather than trusting the caller, the same way `/screen` refuses a client-supplied
   validation set.
-- Still open: skip re-screening for auto-carried (≥8.0) contributors and apply the
-  §6 re-admission formula during round assembly.
+- `contributor-set` + `run-shapley(use_registered_set=true)` (built): assembles a
+  round's contributors server-side from the ledger, so a contribution at or above
+  the auto-carry bar enters later rounds with no resubmission and no caller gets to
+  name the contributor set by hand. The ledger stores each contribution's dataset
+  alongside its score, since carrying one forward needs the data, not the number.
 - New endpoints: record a buyer purchase and its hold-release/refund outcome; expose
   a contributor's cumulative claimable balance across rounds.
 
