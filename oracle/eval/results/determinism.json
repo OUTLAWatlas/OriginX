@@ -1,0 +1,45 @@
+{
+  "dataset": "credit_default",
+  "n_contributors": 5,
+  "repeats": 3,
+  "seed": "0xa7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+  "runs": [
+    {
+      "fingerprint": "39d12b0e24a1209acbe1d9d77b5a597827faef00ff3855a280b72ff79ed6f050",
+      "values": [
+        0.077776218220339,
+        0.09315585275423721,
+        0.03697100105932202,
+        0.0012718485169491978,
+        0.061624867584745814
+      ]
+    },
+    {
+      "fingerprint": "39d12b0e24a1209acbe1d9d77b5a597827faef00ff3855a280b72ff79ed6f050",
+      "values": [
+        0.077776218220339,
+        0.09315585275423721,
+        0.03697100105932202,
+        0.0012718485169491978,
+        0.061624867584745814
+      ]
+    },
+    {
+      "fingerprint": "39d12b0e24a1209acbe1d9d77b5a597827faef00ff3855a280b72ff79ed6f050",
+      "values": [
+        0.077776218220339,
+        0.09315585275423721,
+        0.03697100105932202,
+        0.0012718485169491978,
+        0.061624867584745814
+      ]
+    }
+  ],
+  "all_identical": true,
+  "distinct_fingerprints": 1,
+  "different_seed": {
+    "seed": "0xb3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+    "fingerprint": "f098255b1e887ed2af91939f017b30483c565bdc4f70598d2f12e3776e4cb2d8",
+    "differs_from_committed_seed": true
+  }
+}

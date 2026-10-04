@@ -1,0 +1,169 @@
+{
+  "target_gas": 96000,
+  "cases": [
+    {
+      "trace_steps": 8,
+      "n_trees": 2,
+      "l1_rounds": 3,
+      "l2_rounds": 1,
+      "gas": {
+        "initiate": 159126,
+        "respond": 92981,
+        "bisect_l1_each": [
+          46586,
+          46590,
+          49317
+        ],
+        "bisect_l1_total": 142493,
+        "commit_l2": 112206,
+        "bisect_l2_each": [
+          86739
+        ],
+        "bisect_l2_total": 86739,
+        "submit_tree_proof": 66452,
+        "total_round_trip": 659997
+      }
+    },
+    {
+      "trace_steps": 64,
+      "n_trees": 8,
+      "l1_rounds": 6,
+      "l2_rounds": 3,
+      "gas": {
+        "initiate": 159126,
+        "respond": 92981,
+        "bisect_l1_each": [
+          49017,
+          49045,
+          49017,
+          49017,
+          49021,
+          51748
+        ],
+        "bisect_l1_total": 296865,
+        "commit_l2": 112218,
+        "bisect_l2_each": [
+          63479,
+          46395,
+          71265
+        ],
+        "bisect_l2_total": 181139,
+        "submit_tree_proof": 68063,
+        "total_round_trip": 910392
+      }
+    },
+    {
+      "trace_steps": 512,
+      "n_trees": 32,
+      "l1_rounds": 9,
+      "l2_rounds": 5,
+      "gas": {
+        "initiate": 159126,
+        "respond": 92981,
+        "bisect_l1_each": [
+          51456,
+          51408,
+          51456,
+          51456,
+          51484,
+          51456,
+          51456,
+          51460,
+          54187
+        ],
+        "bisect_l1_total": 465819,
+        "commit_l2": 112218,
+        "bisect_l2_each": [
+          65105,
+          48021,
+          48037,
+          48053,
+          72891
+        ],
+        "bisect_l2_total": 282107,
+        "submit_tree_proof": 69689,
+        "total_round_trip": 1181940
+      }
+    },
+    {
+      "trace_steps": 4096,
+      "n_trees": 128,
+      "l1_rounds": 12,
+      "l2_rounds": 7,
+      "gas": {
+        "initiate": 159126,
+        "respond": 92981,
+        "bisect_l1_each": [
+          53879,
+          53939,
+          53903,
+          53879,
+          53831,
+          53879,
+          53879,
+          53907,
+          53879,
+          53879,
+          53883,
+          56610
+        ],
+        "bisect_l1_total": 649347,
+        "commit_l2": 112218,
+        "bisect_l2_each": [
+          66751,
+          49631,
+          49663,
+          49655,
+          49655,
+          49699,
+          74537
+        ],
+        "bisect_l2_total": 389591,
+        "submit_tree_proof": 71303,
+        "total_round_trip": 1474566
+      }
+    },
+    {
+      "trace_steps": 36864,
+      "n_trees": 150,
+      "l1_rounds": 15,
+      "l2_rounds": 8,
+      "gas": {
+        "initiate": 159126,
+        "respond": 92981,
+        "bisect_l1_each": [
+          57164,
+          57128,
+          57168,
+          57124,
+          57144,
+          57128,
+          57104,
+          57132,
+          57080,
+          57120,
+          57096,
+          57136,
+          57108,
+          57112,
+          59839
+        ],
+        "bisect_l1_total": 859583,
+        "commit_l2": 112218,
+        "bisect_l2_each": [
+          67568,
+          50484,
+          50456,
+          50412,
+          50416,
+          50440,
+          50424,
+          75294
+        ],
+        "bisect_l2_total": 445494,
+        "submit_tree_proof": 72128,
+        "total_round_trip": 1741530
+      }
+    }
+  ]
+}

@@ -169,6 +169,24 @@ re-post.
 - New endpoints: record a buyer purchase and its hold-release/refund outcome; expose
   a contributor's cumulative claimable balance across rounds.
 
+## 9b. Known limitation: K determines the payout
+
+The evaluation (`oracle/eval/`) measured how far a TMC estimate lands from exact
+Shapley in the units the protocol actually spends. At K=100 over five seeds, the
+worst contributor share was still 442 bps from exact on average, 942 bps at worst:
+4.4% to 9.4% of the pool moved by the choice of committed seed alone.
+
+Every such run is honest and reproducible, so the bisection game cannot separate
+them. It proves a traversal was executed as claimed; it says nothing about whether
+the estimator had converged. Committed-seed determinism is a reproducibility
+guarantee, not an accuracy one, and the paper should not let a reader conflate them.
+
+K cannot be forged after the fact, since the evaluation trace is K x n steps and the
+trace root commits to it. What is missing is a floor: the protocol sets no minimum
+K, and `lock-shares` will happily lock a split computed at K=2. Options, unresolved:
+require a minimum K as a round parameter checked at lock time, or publish the split
+with an explicit tolerance instead of as a point estimate.
+
 ## 10. Explicitly out of scope for now
 
 - A single dataset as a persistent entity with its own identity across rounds (the

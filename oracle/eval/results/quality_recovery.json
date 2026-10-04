@@ -1,0 +1,92 @@
+{
+  "n_contributors": 6,
+  "results": [
+    {
+      "dataset": "adult",
+      "corruption": {
+        "3": 0.15,
+        "4": 0.3,
+        "5": 0.5
+      },
+      "shapley_values": [
+        0.06450105635637329,
+        0.07099948218867257,
+        0.10606774928575002,
+        0.11281742525494494,
+        0.022959456542657762,
+        -0.012468407661055851
+      ],
+      "quality_scores": [
+        8.584,
+        8.676,
+        8.744,
+        8.201,
+        7.072,
+        5.073
+      ],
+      "clean_mean_shapley": 0.0805227626102653,
+      "noisy_mean_shapley": 0.04110282471218228,
+      "clean_beats_noisy": true,
+      "worst_clean_beats_best_noisy": false,
+      "noisy_values_decrease_with_corruption": true
+    },
+    {
+      "dataset": "credit_default",
+      "corruption": {
+        "3": 0.15,
+        "4": 0.3,
+        "5": 0.5
+      },
+      "shapley_values": [
+        0.060805305437853084,
+        0.06811268538135594,
+        0.08343374823446327,
+        0.05856788488700564,
+        0.016437235169491506,
+        -0.031335937500000036
+      ],
+      "quality_scores": [
+        7.526,
+        7.595,
+        7.55,
+        6.788,
+        6.568,
+        4.881
+      ],
+      "clean_mean_shapley": 0.07078391301789076,
+      "noisy_mean_shapley": 0.014556394185499038,
+      "clean_beats_noisy": true,
+      "worst_clean_beats_best_noisy": true,
+      "noisy_values_decrease_with_corruption": true
+    },
+    {
+      "dataset": "bank_marketing",
+      "corruption": {
+        "3": 0.15,
+        "4": 0.3,
+        "5": 0.5
+      },
+      "shapley_values": [
+        0.08461195695840765,
+        0.09246187330597462,
+        0.11692455262475397,
+        0.12401384206217234,
+        0.01901548205668022,
+        -0.05510159066754135
+      ],
+      "quality_scores": [
+        8.901,
+        8.962,
+        8.897,
+        8.335,
+        7.377,
+        4.372
+      ],
+      "clean_mean_shapley": 0.09799946096304542,
+      "noisy_mean_shapley": 0.0293092444837704,
+      "clean_beats_noisy": true,
+      "worst_clean_beats_best_noisy": false,
+      "noisy_values_decrease_with_corruption": true
+    }
+  ]
+}

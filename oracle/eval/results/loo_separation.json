@@ -1,0 +1,55 @@
+{
+  "dataset": "bank_marketing",
+  "n_shards": 8,
+  "rows": [
+    {
+      "pool_size": 1,
+      "margins": {
+        "novel": 0.006472257395231051,
+        "exact_duplicate": -0.00010679034005101062,
+        "near_duplicate": -0.002450456910097931,
+        "label_noise": -0.07403621718104025
+      },
+      "separation": 0.006579047735282062,
+      "novel_ranks_above_all_redundant": true
+    },
+    {
+      "pool_size": 2,
+      "margins": {
+        "novel": 0.013112328181970612,
+        "exact_duplicate": 0.0009172527422233179,
+        "near_duplicate": 0.005656074081984319,
+        "label_noise": -0.03038757265557057
+      },
+      "separation": 0.0074562540999862925,
+      "novel_ranks_above_all_redundant": true
+    },
+    {
+      "pool_size": 3,
+      "margins": {
+        "novel": 0.008127507666020883,
+        "exact_duplicate": 0.0019165052098431001,
+        "near_duplicate": 0.00758783505469196,
+        "label_noise": -0.015841202764344198
+      },
+      "separation": 0.000539672611328923,
+      "novel_ranks_above_all_redundant": true
+    },
+    {
+      "pool_size": 4,
+      "margins": {
+        "novel": -5.7209110740918945e-06,
+        "exact_duplicate": -0.006924209370089529,
+        "near_duplicate": -0.0045176127782269315,
+        "label_noise": -0.004624403118277942
+      },
+      "separation": 0.00451189186715284,
+      "novel_ranks_above_all_redundant": true
+    }
+  ],
+  "novel_always_separates": true,
+  "min_separation": 0.000539672611328923,
+  "max_separation": 0.0074562540999862925,
+  "separation_is_monotonic": false,
+  "note": "Novel data outranks every redundant candidate at every pool size tested, but the size of that margin is unstable (0.0005 to 0.0074 here) and does not decay monotonically. So the ordering is trustworthy and a fixed absolute threshold is not. Redundancy is a reliable duplicate-catcher, not a quality bar."
+}

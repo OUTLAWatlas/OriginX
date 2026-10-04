@@ -1,0 +1,98 @@
+{
+  "dataset": "adult",
+  "n_contributors": 6,
+  "seeds_per_k": 5,
+  "exact": [
+    0.08543575896573834,
+    0.09006791090242709,
+    0.09352983050450986,
+    0.09610012046822056,
+    0.03731742366004358,
+    -0.022215381867246795
+  ],
+  "exact_seconds": 1.81,
+  "exact_utility_evaluations": 64,
+  "rows": [
+    {
+      "k_rounds": 2,
+      "seeds": 5,
+      "mean_abs_error": 0.07935371581904746,
+      "std_abs_error": 0.006631907314628922,
+      "min_abs_error": 0.07063465734960701,
+      "max_abs_error": 0.08946014713497223,
+      "ranking_match_rate": 0.0,
+      "mean_spearman": 0.5085714285714287,
+      "mean_max_bps_gap": 3252.2,
+      "worst_max_bps_gap": 4548,
+      "mean_seconds": 0.3357583600001817
+    },
+    {
+      "k_rounds": 5,
+      "seeds": 5,
+      "mean_abs_error": 0.03753797903307153,
+      "std_abs_error": 0.008636481042630584,
+      "min_abs_error": 0.026509255212935273,
+      "max_abs_error": 0.05261601933162292,
+      "ranking_match_rate": 0.0,
+      "mean_spearman": 0.5657142857142858,
+      "mean_max_bps_gap": 2037.8,
+      "worst_max_bps_gap": 2655,
+      "mean_seconds": 1.007676480000373
+    },
+    {
+      "k_rounds": 10,
+      "seeds": 5,
+      "mean_abs_error": 0.023997010800317985,
+      "std_abs_error": 0.006907659123442393,
+      "min_abs_error": 0.01079549784138952,
+      "max_abs_error": 0.029573805126438462,
+      "ranking_match_rate": 0.0,
+      "mean_spearman": 0.6000000000000001,
+      "mean_max_bps_gap": 1285.8,
+      "worst_max_bps_gap": 1924,
+      "mean_seconds": 1.9500851399992825
+    },
+    {
+      "k_rounds": 25,
+      "seeds": 5,
+      "mean_abs_error": 0.018617613878619495,
+      "std_abs_error": 0.005720040662751795,
+      "min_abs_error": 0.009868760878556771,
+      "max_abs_error": 0.025232908770575543,
+      "ranking_match_rate": 0.2,
+      "mean_spearman": 0.7142857142857144,
+      "mean_max_bps_gap": 1155.2,
+      "worst_max_bps_gap": 1747,
+      "mean_seconds": 4.672368699999788
+    },
+    {
+      "k_rounds": 50,
+      "seeds": 5,
+      "mean_abs_error": 0.015445133796280045,
+      "std_abs_error": 0.0076995721056367285,
+      "min_abs_error": 0.008234155274640251,
+      "max_abs_error": 0.027413904563225597,
+      "ranking_match_rate": 0.0,
+      "mean_spearman": 0.6685714285714287,
+      "mean_max_bps_gap": 743.8,
+      "worst_max_bps_gap": 1413,
+      "mean_seconds": 9.842490079999697
+    },
+    {
+      "k_rounds": 100,
+      "seeds": 5,
+      "mean_abs_error": 0.008917283096065168,
+      "std_abs_error": 0.006097228551630359,
+      "min_abs_error": 0.002830487497567777,
+      "max_abs_error": 0.020611389510014382,
+      "ranking_match_rate": 0.2,
+      "mean_spearman": 0.7714285714285716,
+      "mean_max_bps_gap": 442.2,
+      "worst_max_bps_gap": 942,
+      "mean_seconds": 20.415482679999695
+    }
+  ],
+  "error_decreases_overall": true,
+  "error_monotonic": true,
+  "note": "Exact rank-match rate stays low even at large K because the top four exact values here span 0.0854-0.0961, a spread narrower than the estimator's own error: those contributors are statistically tied and no amount of sampling orders them reliably. What matters for the protocol is the payout, so mean_max_bps_gap reports how far the approximated shareBps land from the exact ones."
+}
