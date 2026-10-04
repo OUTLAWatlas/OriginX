@@ -5,11 +5,12 @@ import { Link } from "react-router-dom";
 import { ConnectWallet } from "./components/ConnectWallet";
 import { contributorRegistry, merkleDistributor, modelMarketplace, rewardToken } from "./lib/contracts";
 import { connectWallet, type ConnectedWallet } from "./lib/wallet";
+import { DisputeGamePage } from "./pages/DisputeGame";
 import { Marketplace } from "./pages/Marketplace";
 import { ContributorPortal } from "./pages/ContributorPortal";
 import { TagDetail } from "./pages/TagDetail";
 
-type View = "register" | "detail" | "market";
+type View = "register" | "detail" | "market" | "dispute";
 
 export default function PortalApp() {
   const [wallet, setWallet] = useState<ConnectedWallet | null>(null);
@@ -46,7 +47,7 @@ export default function PortalApp() {
         </div>
         <div className="flex items-center gap-5">
           <nav className="flex items-center gap-1 text-xs">
-            {([["register", "Register"], ["market", "Marketplace"]] as const).map(([key, label]) => (
+            {([["register", "Register"], ["market", "Marketplace"], ["dispute", "Dispute"]] as const).map(([key, label]) => (
               <button
                 key={key}
                 onClick={() => setView(key)}
@@ -87,6 +88,8 @@ export default function PortalApp() {
           <div className="border border-dashed border-rule-strong px-6 py-16 text-center">
             <p className="text-sm text-ink-soft">Connect a wallet to open or review your custody chain.</p>
           </div>
+        ) : view === "dispute" ? (
+          <DisputeGamePage roundId={roundId} />
         ) : view === "market" ? (
           <Marketplace roundId={roundId} address={wallet.address} marketplace={marketplace!} token={token!} />
         ) : view === "register" ? (

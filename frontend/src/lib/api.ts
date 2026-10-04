@@ -25,6 +25,36 @@ export interface RoundStatus {
   shares_locked: boolean;
 }
 
+export interface TraceProof {
+  step_index: number;
+  tuple: Record<string, number>;
+  tuple_hash: string;
+  merkle_proof: string[];
+  root: string;
+}
+
+export interface PartialSumCommitment {
+  partial_sum_root: string;
+  tree_outputs: number[];
+  input_x_hex: string;
+  input_x_hash: string;
+}
+
+export interface PartialSumProof {
+  tree_index: number;
+  partial_sum: number;
+  merkle_proof: string[];
+  root: string;
+}
+
+export interface TreeParams {
+  tree_index: number;
+  tree_params_hex: string;
+  tree_params_bytes: number;
+  model_merkle_proof: string[];
+  tree_hash: string;
+}
+
 export interface ShapReport {
   feature_importances: Record<string, number>;
   top_features: { feature: string; mean_abs_shap: number; direction: "positive" | "negative" }[];
@@ -74,4 +104,23 @@ export function getShapReport(roundId: number): Promise<ShapReport> {
 
 export function getClaimProof(roundId: number, address: string): Promise<ClaimProof> {
   return request(`/oracle/rounds/${roundId}/claim-proof/${address}`);
+}
+
+export function getTraceProof(roundId: number, stepIndex: number): Promise<TraceProof> {
+  return request(`/dispute/rounds/${roundId}/trace-proof/${stepIndex}`);
+}
+
+export function commitPartialSums(roundId: number, validationPoint: number[]): Promise<PartialSumCommitment> {
+  return request(`/dispute/rounds/${roundId}/commit-partial-sums`, {
+    method: "POST",
+    body: JSON.stringify({ validation_point: validationPoint }),
+  });
+}
+
+export function getPartialSumProof(roundId: number, treeIndex: number): Promise<PartialSumProof> {
+  return request(`/dispute/rounds/${roundId}/partial-sum-proof/${treeIndex}`);
+}
+
+export function getTreeParams(roundId: number, treeIndex: number): Promise<TreeParams> {
+  return request(`/dispute/rounds/${roundId}/tree-params/${treeIndex}`);
 }
