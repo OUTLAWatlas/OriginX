@@ -12,7 +12,7 @@ async function main() {
   const modelRegistry = await (await ethers.getContractFactory("ModelRegistry")).deploy(operator.address);
   const disputeGame = await (
     await ethers.getContractFactory("DisputeGame")
-  ).deploy(await modelRegistry.getAddress());
+  ).deploy(await modelRegistry.getAddress(), operator.address); // operator is the treasury locally
   const contributorRegistry = await (
     await ethers.getContractFactory("ContributorRegistry")
   ).deploy(operator.address);

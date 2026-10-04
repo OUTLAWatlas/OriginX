@@ -22,7 +22,7 @@ describe("DisputeGame (synthetic fixture — no real Shapley yet, see M2)", func
     const modelRegistry = await (await ethers.getContractFactory("ModelRegistry")).deploy(operator.address);
     const disputeGame = await (
       await ethers.getContractFactory("DisputeGame")
-    ).deploy(await modelRegistry.getAddress());
+    ).deploy(await modelRegistry.getAddress(), operator.address);
 
     // Two single-leaf synthetic trees standing in for a real 2-tree XGBoost ensemble.
     // Model-tree leaves are keccak256(abi.encode(index, treeHash)) to match

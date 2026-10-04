@@ -41,7 +41,7 @@ interface Phase {
 
 const PHASES: Phase[] = [
     { key: "open", label: "Dispute opened", detail: "Challenger posts a bond against the round's evaluation trace." },
-    { key: "respond", label: "Oracle responds", detail: "Oracle matches the bond. Refusing forfeits by default." },
+    { key: "respond", label: "Oracle responds", detail: "Oracle matches the bond. Letting the deadline pass forfeits the game." },
     { key: "l1", label: "Level 1: bisect the trace", detail: "Halve the contested interval until one evaluation step is isolated." },
     { key: "l2commit", label: "Oracle commits per-tree outputs", detail: "For the isolated step, the oracle commits what each tree returned." },
     { key: "l2", label: "Level 2: bisect the trees", detail: "Halve again until exactly one tree is in dispute." },

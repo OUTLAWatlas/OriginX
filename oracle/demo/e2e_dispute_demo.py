@@ -109,7 +109,7 @@ def main() -> None:
     model_registry.functions.commitModel(model_root, len(tree_dumps), 6).transact({"from": operator})
     log(f"ModelRegistry @ {model_registry.address}: committed {len(tree_dumps)}-tree model root")
 
-    dispute_game = deploy(w3, operator, load_artifact("DisputeGame"), model_registry.address)
+    dispute_game = deploy(w3, operator, load_artifact("DisputeGame"), model_registry.address, operator)
     log(f"DisputeGame @ {dispute_game.address}")
 
     # ---- 3. Real committed-seed TMC-Shapley + its evaluation trace ----

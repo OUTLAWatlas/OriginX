@@ -30,7 +30,14 @@ async function main() {
   const [operator] = await ethers.getSigners();
   const marketplace = await ethers.getContractAt("ModelMarketplace", addresses.ModelMarketplace, operator);
 
-  const tx = await marketplace.postShares(ROUND_ID, body.contributors, body.share_bps);
+  // The trace root binds this split to the round it came from, so a dispute
+  // about some other round cannot be used to refund a purchase made here.
+  const statusRes = await fetch(`${ORACLE_URL}/oracle/rounds/${ROUND_ID}`);
+  const status = await statusRes.json();
+  if (!statusRes.ok) throw new Error(`oracle: ${status.detail ?? JSON.stringify(status)}`);
+  if (!status.eval_trace_root) throw new Error(`round ${ROUND_ID} has no evaluation trace root yet`);
+
+  const tx = await marketplace.postShares(ROUND_ID, body.contributors, body.share_bps, status.eval_trace_root);
   await tx.wait();
 
   console.log("posted. on-chain shares:");

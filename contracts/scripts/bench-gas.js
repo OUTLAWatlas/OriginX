@@ -65,7 +65,8 @@ async function runDispute(traceSteps, nTrees) {
 
   const modelRegistry = await (await ethers.getContractFactory("ModelRegistry")).deploy(operator.address);
   const disputeGame = await (await ethers.getContractFactory("DisputeGame")).deploy(
-    await modelRegistry.getAddress()
+    await modelRegistry.getAddress(),
+    operator.address
   );
 
   const trees = Array.from({ length: nTrees }, (_, i) => encodeLeafOnlyTree(10000 + i * 100));

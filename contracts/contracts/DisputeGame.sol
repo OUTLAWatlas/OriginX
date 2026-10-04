@@ -53,6 +53,10 @@ contract DisputeGame {
     uint256 public constant ROUND_DURATION = 2 days;
     uint256 public constant MIN_BOND = 0.01 ether;
 
+    address public immutable treasury;
+    /// @notice Slashed remainder held for the treasury, withdrawable by it.
+    uint256 public treasuryBalance;
+
     event DisputeInitiated(uint256 indexed disputeId, address challenger, DisputeKind kind);
     event L1Bisected(uint256 indexed disputeId, uint256 lo, uint256 hi);
     event L1Converged(uint256 indexed disputeId, uint256 disputedStep);
@@ -60,9 +64,12 @@ contract DisputeGame {
     event L2Bisected(uint256 indexed disputeId, uint256 lo, uint256 hi);
     event L2Converged(uint256 indexed disputeId, uint256 isolatedTreeIdx);
     event DisputeResolved(uint256 indexed disputeId, address winner, string reason);
+    event TreasuryWithdrawn(address indexed to, uint256 amount);
 
-    constructor(address _modelRegistry) {
+    constructor(address _modelRegistry, address _treasury) {
         modelRegistry = ModelRegistry(_modelRegistry);
+        require(_treasury != address(0), "DisputeGame: treasury is the zero address");
+        treasury = _treasury;
     }
 
     function initiateDispute(bytes32 evalTraceMerkleRoot, uint256 totalEvalSteps, DisputeKind kind)
@@ -91,6 +98,71 @@ contract DisputeGame {
     function disputeChallengerAndState(uint256 disputeId) external view returns (address challenger, GameState state) {
         Dispute storage d = disputes[disputeId];
         return (d.challenger, d.state);
+    }
+
+    /// @notice Everything a counterparty contract needs to bind a dispute to the
+    /// thing it is supposed to be about. Without the root and the kind, a caller
+    /// can only check *that* a dispute was won, not *what it was about*.
+    function disputeSummary(uint256 disputeId)
+        external
+        view
+        returns (address challenger, GameState state, bytes32 evalTraceMerkleRoot, DisputeKind kind)
+    {
+        Dispute storage d = disputes[disputeId];
+        return (d.challenger, d.state, d.evalTraceMerkleRoot, d.kind);
+    }
+
+    /// @notice Which party the game is waiting on, and so who forfeits on timeout.
+    /// The challenger drives both bisections; the oracle responds, commits the
+    /// per-tree outputs, and produces the terminal proof.
+    function awaitedParty(uint256 disputeId) public view returns (address) {
+        Dispute storage d = disputes[disputeId];
+        if (d.state == GameState.AWAITING_L1) return d.oracle == address(0) ? address(1) : d.oracle;
+        if (d.state == GameState.L1_BISECTING) return d.challenger;
+        if (d.state == GameState.AWAITING_L2_COMMIT) return d.oracle;
+        if (d.state == GameState.L2_BISECTING) return d.challenger;
+        if (d.state == GameState.AWAITING_TREE_PROOF) return d.oracle;
+        return address(0); // already resolved
+    }
+
+    /// @notice Resolve a dispute whose awaited party let the clock run out.
+    ///
+    /// Without this the deadline only ever *blocks* progress: every step requires
+    /// being inside it, but nothing acted on passing it, so an oracle certain to
+    /// lose could simply stop responding and strand both bonds forever. Walking
+    /// away is now the same as losing, which is what makes the bond mean anything.
+    function resolveTimeout(uint256 disputeId) external {
+        Dispute storage d = disputes[disputeId];
+        require(d.challenger != address(0), "DisputeGame: no such dispute");
+        require(
+            d.state != GameState.RESOLVED_CHALLENGER_WINS && d.state != GameState.RESOLVED_ORACLE_WINS,
+            "DisputeGame: already resolved"
+        );
+        require(block.timestamp > d.deadline, "DisputeGame: not timed out yet");
+
+        if (d.state == GameState.AWAITING_L1) {
+            // Nobody answered the challenge. The oracle never bonded, so there is
+            // nothing to slash: the challenger simply takes their own bond back.
+            d.state = GameState.RESOLVED_CHALLENGER_WINS;
+            uint256 refund = d.challengerBond;
+            d.challengerBond = 0;
+            payable(d.challenger).transfer(refund);
+            emit DisputeResolved(disputeId, d.challenger, "oracle never responded");
+            return;
+        }
+
+        address awaited = awaitedParty(disputeId);
+        address winner = awaited == d.challenger ? d.oracle : d.challenger;
+        _resolve(disputeId, d, winner, "opponent abandoned the game");
+    }
+
+    /// @notice Sweep the slashed remainder. Callable by the treasury only.
+    function withdrawTreasury(uint256 amount) external {
+        require(msg.sender == treasury, "DisputeGame: not treasury");
+        require(amount <= treasuryBalance, "DisputeGame: amount exceeds balance");
+        treasuryBalance -= amount;
+        payable(treasury).transfer(amount);
+        emit TreasuryWithdrawn(treasury, amount);
     }
 
     function respondToDispute(uint256 disputeId) external payable {
@@ -224,9 +296,16 @@ contract DisputeGame {
         uint256 winnerBond = winner == d.challenger ? d.challengerBond : d.oracleBond;
         uint256 loserBond = winner == d.challenger ? d.oracleBond : d.challengerBond;
 
-        // ponytail: loser's other half stays as protocol fee in this contract's balance;
-        // add a treasury sweep function when there's an actual treasury to sweep to.
-        payable(winner).transfer(winnerBond + loserBond / 2);
+        // Zero the bonds before paying out: _resolve is reachable from several
+        // entry points and the balances must not be spendable twice.
+        d.challengerBond = 0;
+        d.oracleBond = 0;
+
+        // Half the loser's bond rewards the winner; the rest is booked to the
+        // treasury rather than left stranded in this contract's balance.
+        uint256 toWinner = winnerBond + loserBond / 2;
+        treasuryBalance += loserBond - loserBond / 2;
+        payable(winner).transfer(toWinner);
 
         emit DisputeResolved(disputeId, winner, reason);
     }

@@ -34,6 +34,10 @@ contract ModelMarketplace {
     uint256 public constant TOTAL_BPS = 10_000;
 
     mapping(uint256 => bool) public roundLocked;
+    /// @notice The evaluation trace each round's split was computed from. This is
+    /// what ties a dispute to a round: without it, a purchase could be refunded
+    /// by winning a dispute about some entirely different round.
+    mapping(uint256 => bytes32) public roundEvalTraceRoot;
     mapping(uint256 => mapping(address => uint256)) public shareBps;
     mapping(uint256 => address[]) public roundContributors;
 
@@ -58,10 +62,16 @@ contract ModelMarketplace {
     /// @dev Operator posts the oracle-computed, already-dispute-resolved split once
     /// per round -- same trust model as MerkleDistributor.postDistribution today.
     /// Permanently locked after this; see PROTOCOL.md s4.
-    function postShares(uint256 roundId, address[] calldata contributors, uint256[] calldata bps) external {
+    function postShares(
+        uint256 roundId,
+        address[] calldata contributors,
+        uint256[] calldata bps,
+        bytes32 evalTraceRoot
+    ) external {
         require(msg.sender == operator, "ModelMarketplace: not operator");
         require(!roundLocked[roundId], "ModelMarketplace: already locked");
         require(contributors.length == bps.length && contributors.length > 0, "ModelMarketplace: length mismatch");
+        require(evalTraceRoot != bytes32(0), "ModelMarketplace: missing evaluation trace root");
 
         uint256 total;
         for (uint256 i = 0; i < contributors.length; i++) {
@@ -73,6 +83,7 @@ contract ModelMarketplace {
         require(total == TOTAL_BPS, "ModelMarketplace: shares must sum to 10000 bps");
 
         roundContributors[roundId] = contributors;
+        roundEvalTraceRoot[roundId] = evalTraceRoot;
         roundLocked[roundId] = true;
 
         emit SharesPosted(roundId, contributors.length);
@@ -104,8 +115,13 @@ contract ModelMarketplace {
         require(msg.sender == p.buyer, "ModelMarketplace: not buyer");
         require(block.timestamp < p.releaseAt, "ModelMarketplace: hold already expired");
 
-        (address challenger,) = disputeGame.disputeChallengerAndState(disputeId);
+        (address challenger,, bytes32 root, DisputeGame.DisputeKind kind) = disputeGame.disputeSummary(disputeId);
         require(challenger == msg.sender, "ModelMarketplace: not the challenger on that dispute");
+        // Without these two checks a buyer could purchase one round, win a
+        // dispute about a different round, and have this purchase refunded while
+        // keeping the access: free access to anything, paid for by the oracle.
+        require(root == roundEvalTraceRoot[p.roundId], "ModelMarketplace: dispute is about a different round");
+        require(kind == DisputeGame.DisputeKind.BUYER, "ModelMarketplace: not a buyer dispute");
 
         p.disputeId = disputeId;
         p.state = PurchaseState.DISPUTED;

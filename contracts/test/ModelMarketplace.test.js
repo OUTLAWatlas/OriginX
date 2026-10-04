@@ -19,6 +19,18 @@ function encodeLeafOnlyTree(fixedPointValue) {
 describe("ModelMarketplace", function () {
   const MIN_BOND = ethers.parseEther("0.01");
   const ROUND_ID = 1;
+  // The round's evaluation trace, shared: the root posted with the split has to
+  // be the same tree a dispute bisects, or no honest dispute could ever match.
+  const TUPLE_HASHES = [0, 1, 2, 3].map((i) => ethers.keccak256(ethers.toUtf8Bytes(`tuple-${i}`)));
+  const L1_LEAVES = TUPLE_HASHES.map((h, i) => ethers.keccak256(abiCoder.encode(["uint256", "bytes32"], [i, h])));
+  const ROUND_TRACE_ROOT = merkleRoot(L1_LEAVES);
+  // A different round's trace, used to prove a dispute about it cannot refund
+  // a purchase made against this one.
+  const OTHER_TUPLE_HASHES = [0, 1, 2, 3].map((i) => ethers.keccak256(ethers.toUtf8Bytes(`other-${i}`)));
+  const OTHER_L1_LEAVES = OTHER_TUPLE_HASHES.map((h, i) =>
+    ethers.keccak256(abiCoder.encode(["uint256", "bytes32"], [i, h]))
+  );
+  const OTHER_TRACE_ROOT = merkleRoot(OTHER_L1_LEAVES);
 
   async function deploy() {
     const [operator, alice, bob, buyer] = await ethers.getSigners();
@@ -27,7 +39,7 @@ describe("ModelMarketplace", function () {
     const modelRegistry = await (await ethers.getContractFactory("ModelRegistry")).deploy(operator.address);
     const disputeGame = await (
       await ethers.getContractFactory("DisputeGame")
-    ).deploy(await modelRegistry.getAddress());
+    ).deploy(await modelRegistry.getAddress(), operator.address);
     const marketplace = await (
       await ethers.getContractFactory("ModelMarketplace")
     ).deploy(await token.getAddress(), await disputeGame.getAddress(), operator.address);
@@ -39,7 +51,9 @@ describe("ModelMarketplace", function () {
   }
 
   async function postShares(marketplace, operator, alice, bob, aliceBps = 6000, bobBps = 4000) {
-    await marketplace.connect(operator).postShares(ROUND_ID, [alice.address, bob.address], [aliceBps, bobBps]);
+    await marketplace
+      .connect(operator)
+      .postShares(ROUND_ID, [alice.address, bob.address], [aliceBps, bobBps], ROUND_TRACE_ROOT);
   }
 
   it("locks a round's split once and rejects a second post", async function () {
@@ -55,7 +69,7 @@ describe("ModelMarketplace", function () {
   it("rejects shares that don't sum to 10000 bps", async function () {
     const { operator, alice, bob, marketplace } = await deploy();
     await expect(
-      marketplace.connect(operator).postShares(ROUND_ID, [alice.address, bob.address], [6000, 3000])
+      marketplace.connect(operator).postShares(ROUND_ID, [alice.address, bob.address], [6000, 3000], ROUND_TRACE_ROOT)
     ).to.be.revertedWith("ModelMarketplace: shares must sum to 10000 bps");
   });
 
@@ -108,7 +122,12 @@ describe("ModelMarketplace", function () {
     // trace) -- a 1-tree model can't be L2-bisected, since bisectL2 needs a valid
     // integer midpoint strictly between l2Lo and l2Hi, which a width-1 interval
     // never has.
-    async function driveDisputeToResolution({ disputeGame, modelRegistry, operator, buyer }, disputeKind, lie) {
+    async function driveDisputeToResolution(
+      { disputeGame, modelRegistry, operator, buyer },
+      disputeKind,
+      lie,
+      traceHashes = TUPLE_HASHES,
+    ) {
       const tree0 = encodeLeafOnlyTree(30000);
       const tree1 = encodeLeafOnlyTree(20000);
       const treeHashes = [ethers.keccak256(tree0), ethers.keccak256(tree1)];
@@ -122,7 +141,7 @@ describe("ModelMarketplace", function () {
       const inputX = ethers.hexlify(Buffer.from([0, 0]));
       const inputXHash = ethers.keccak256(inputX);
 
-      const tupleHashes = [0, 1, 2, 3].map((i) => ethers.keccak256(ethers.toUtf8Bytes(`tuple-${i}`)));
+      const tupleHashes = traceHashes;
       const l1Leaves = tupleHashes.map((h, i) => ethers.keccak256(abiCoder.encode(["uint256", "bytes32"], [i, h])));
       const evalRoot = merkleRoot(l1Leaves);
 
@@ -168,6 +187,50 @@ describe("ModelMarketplace", function () {
 
       expect(await token.balanceOf(buyer.address)).to.equal(balanceBefore + amount);
       expect(await marketplace.claimable(alice.address)).to.equal(0n);
+    });
+
+    it("refuses to refund a purchase using a dispute about a different round", async function () {
+      // The exploit this closes: buy round 1, win a dispute about some other
+      // round, have this purchase refunded, and keep the access for nothing.
+      const { operator, alice, bob, buyer, disputeGame, modelRegistry, marketplace } = await deploy();
+      await postShares(marketplace, operator, alice, bob);
+      await marketplace.connect(buyer).purchaseAccess(ROUND_ID, ethers.parseEther("10"));
+
+      const disputeId = await driveDisputeToResolution(
+        { disputeGame, modelRegistry, operator, buyer },
+        1,
+        true,
+        OTHER_TUPLE_HASHES, // a dispute about a different round's trace
+      );
+
+      await expect(marketplace.connect(buyer).flagPurchaseDispute(1, disputeId)).to.be.revertedWith(
+        "ModelMarketplace: dispute is about a different round"
+      );
+    });
+
+    it("refuses to refund a purchase using a provider dispute", async function () {
+      const { operator, alice, bob, buyer, disputeGame, modelRegistry, marketplace } = await deploy();
+      await postShares(marketplace, operator, alice, bob);
+      await marketplace.connect(buyer).purchaseAccess(ROUND_ID, ethers.parseEther("10"));
+
+      // Right round, right winner, wrong kind: a provider dispute is about an
+      // undervalued contributor, and must not buy anyone a refund.
+      const disputeId = await driveDisputeToResolution(
+        { disputeGame, modelRegistry, operator, buyer },
+        0,
+        true,
+      );
+
+      await expect(marketplace.connect(buyer).flagPurchaseDispute(1, disputeId)).to.be.revertedWith(
+        "ModelMarketplace: not a buyer dispute"
+      );
+    });
+
+    it("rejects a split posted without the round's trace root", async function () {
+      const { operator, alice, bob, marketplace } = await deploy();
+      await expect(
+        marketplace.connect(operator).postShares(ROUND_ID, [alice.address, bob.address], [6000, 4000], ethers.ZeroHash)
+      ).to.be.revertedWith("ModelMarketplace: missing evaluation trace root");
     });
 
     it("releases to contributors when the buyer's dispute loses", async function () {
