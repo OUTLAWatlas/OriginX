@@ -191,7 +191,10 @@ def test_screen_applies_the_stricter_carry_forward_bar_to_a_reattempt():
     )
 
     address = "0x000000000000000000000000000000000000cc"
-    store.lock_contributor_score(address, 7.0)  # a prior below-bar attempt
+    # a prior below-bar attempt; the dataset rides along because carry-forward
+    # needs the data, not just the score (PROTOCOL.md s6)
+    prior = (np.zeros((4, 2)), np.array([0, 1, 0, 1]))
+    store.lock_contributor_score(address, 7.0, prior, round_id)
 
     X = rng.normal(size=(80, 2))
     y = (X[:, 0] + X[:, 1] > 0).astype(int)

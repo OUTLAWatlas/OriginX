@@ -22,7 +22,7 @@ from merkle.eval_trace_tree import build_eval_trace_tree, eval_trace_proof, tupl
 from merkle.partial_sum_tree import build_partial_sum_tree, partial_sum_proof as build_partial_sum_proof
 from merkle.reward_tree import build_reward_tree, reward_proof
 from shapley.loo_filter import loo_screen
-from shapley.quality_gate import admission_bar, standalone_quality_score
+from shapley.quality_gate import AUTO_CARRY_BAR, admission_bar, standalone_quality_score
 from shapley.rewards import compute_reward_amounts
 from shapley.shap_reporter import shap_report
 from shapley.shares import share_bps_by_address
@@ -35,7 +35,14 @@ from shapley.tree_serializer import (
     serialize_tree_to_calldata,
 )
 import chain
-from store import Round, create_round, get_locked_score, get_round, lock_contributor_score
+from store import (
+    Round,
+    contributors_at_or_above,
+    create_round,
+    get_locked_score,
+    get_round,
+    lock_contributor_score,
+)
 
 app = FastAPI(title="ShapleyChain Oracle (MVP)")
 ipfs_client = IPFSClient()
@@ -75,9 +82,13 @@ class ContributorData(BaseModel):
 
 class RunShapleyRequest(BaseModel):
     seed_hex: str
-    contributors: List[ContributorData]
-    validation_X: List[List[float]]
-    validation_y: List[int]
+    # Supplied inline for the low-level/synthetic path (the dispute demo). Set
+    # use_registered_set instead to value the round's real screened + carried
+    # contributors, which is the path a live round takes.
+    contributors: List[ContributorData] = []
+    validation_X: List[List[float]] = []
+    validation_y: List[int] = []
+    use_registered_set: bool = False
     k_rounds: int = 50
     model_params: dict = {"n_estimators": 20, "max_depth": 3, "learning_rate": 0.3}
 
@@ -144,6 +155,19 @@ class FinalizeDistributionResponse(BaseModel):
     amounts: dict  # address -> amount, both as strings
 
 
+class AssembledContributor(BaseModel):
+    address: str
+    quality_score: float
+    earned_in_round: int
+    carried_forward: bool  # False when screened into this round directly
+
+
+class ContributorSetResponse(BaseModel):
+    round_id: int
+    contributors: List[AssembledContributor]
+    auto_carry_bar: float
+
+
 class LockSharesResponse(BaseModel):
     round_id: int
     contributors: List[str]
@@ -177,8 +201,25 @@ def commit_model(req: CommitModelRequest) -> CommitModelResponse:
 def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
     r = _require_round(round_id)
 
-    datasets = [(np.array(c.X), np.array(c.y)) for c in req.contributors]
-    val_X, val_y = np.array(req.validation_X), np.array(req.validation_y)
+    if req.use_registered_set:
+        records = contributors_at_or_above(AUTO_CARRY_BAR)
+        if not records:
+            raise HTTPException(
+                409,
+                f"no contributor has a locked quality score at or above the {AUTO_CARRY_BAR} "
+                "auto-carry bar, so this round has nothing to value",
+            )
+        if r.validation_X is None or r.validation_y is None:
+            raise HTTPException(409, "validation set not committed yet for this round")
+        datasets = [rec.dataset for rec in records]
+        supplied_addresses = [rec.address for rec in records]
+        val_X, val_y = r.validation_X, r.validation_y
+    else:
+        if not req.contributors:
+            raise HTTPException(422, "supply contributors, or set use_registered_set to value the round's own set")
+        datasets = [(np.array(c.X), np.array(c.y)) for c in req.contributors]
+        supplied_addresses = [c.address for c in req.contributors]
+        val_X, val_y = np.array(req.validation_X), np.array(req.validation_y)
     n = len(datasets)
 
     utility = make_xgboost_utility(datasets, val_X, val_y, req.model_params)
@@ -209,9 +250,9 @@ def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
     r.tuple_hashes = hashes
     r.tuples = tuples
     r.eval_trace_root = build_eval_trace_tree(hashes)
-    if all(c.address for c in req.contributors):
+    if all(supplied_addresses):
         try:
-            r.contributor_addresses = [Web3.to_checksum_address(c.address) for c in req.contributors]
+            r.contributor_addresses = [Web3.to_checksum_address(a) for a in supplied_addresses]
         except ValueError as e:
             raise HTTPException(400, f"invalid contributor address: {e}")
 
@@ -360,7 +401,7 @@ def screen(round_id: int, req: ScreenRequest) -> ScreenResponse:
     if approved:
         r.accepted_datasets.append(new_dataset)
         if req.new_dataset.address:
-            lock_contributor_score(req.new_dataset.address, quality_score)
+            lock_contributor_score(req.new_dataset.address, quality_score, new_dataset, round_id)
 
     return ScreenResponse(
         approved=approved,
@@ -480,4 +521,35 @@ def lock_shares(round_id: int, require_chain: bool = True) -> LockSharesResponse
         share_bps=bps,
         total_bps=sum(bps),
         chain_checked=chain_checked,
+    )
+
+
+@app.get("/oracle/rounds/{round_id}/contributor-set", response_model=ContributorSetResponse)
+def contributor_set(round_id: int) -> ContributorSetResponse:
+    """Who this round actually values, assembled server-side (PROTOCOL.md s6).
+
+    A contribution that scored at or above the auto-carry bar enters every later
+    round with no action from its owner, which is the whole point of
+    carry-forward: good data should not have to re-apply. Contributions screened
+    into this round directly are included too, and screening already locked their
+    score, so both kinds arrive through the same ledger.
+
+    Server-assembled on purpose. If a caller could hand over the contributor set,
+    the screening gate and the quality bar in front of it would be decorative.
+    """
+    _require_round(round_id)
+    records = contributors_at_or_above(AUTO_CARRY_BAR)
+
+    return ContributorSetResponse(
+        round_id=round_id,
+        auto_carry_bar=AUTO_CARRY_BAR,
+        contributors=[
+            AssembledContributor(
+                address=rec.address,
+                quality_score=rec.quality_score,
+                earned_in_round=rec.earned_in_round,
+                carried_forward=rec.earned_in_round != round_id,
+            )
+            for rec in records
+        ],
     )
