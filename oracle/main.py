@@ -37,6 +37,7 @@ from shapley.tree_serializer import (
 )
 import auth
 import chain
+import store
 from store import (
     Round,
     contributors_at_or_above,
@@ -48,6 +49,26 @@ from store import (
 
 app = FastAPI(title="ShapleyChain Oracle (MVP)")
 ipfs_client = IPFSClient()
+
+# Restore whatever a previous run left behind. Rounds hold the committed seed
+# and the evaluation trace a dispute is opened against, so losing them on
+# restart loses the protocol's memory, not just a cache.
+if store.load():
+    pass
+
+
+@app.middleware("http")
+async def persist_after_mutations(request, call_next):
+    """Mirror state to disk after anything that could have changed it.
+
+    Rounds are mutated by direct attribute assignment all over this module, so
+    a save hook on the store itself would miss most of them. Catching it at the
+    request boundary cannot.
+    """
+    response = await call_next(request)
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and response.status_code < 400:
+        store.save()
+    return response
 
 
 def _hex(b: bytes) -> str:

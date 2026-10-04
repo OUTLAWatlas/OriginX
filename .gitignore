@@ -7,3 +7,4 @@ cache/
 artifacts/
 .impeccable/live/
 oracle/eval/cache/
+oracle/.state/

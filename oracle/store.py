@@ -1,16 +1,33 @@
-"""In-memory round storage for the oracle server.
+"""Round storage for the oracle server, held in memory and mirrored to disk.
 
-ponytail: no Postgres/Redis yet -- a single dict is plenty for one oracle
-process serving a class demo (see oracle/demo for the scale this runs at).
-Swap for real persistence when the oracle needs to survive restarts or run
-as more than one process; swap the sequential run-shapley loop for a Redis
-task queue when K is large enough that wall-clock time actually matters.
+ponytail: a pickle file, not Postgres. A round holds numpy arrays, raw digests
+and a fitted XGBClassifier, so JSON would mean writing a codec for each; pickle
+takes them as they are. One oracle process at demo scale does not need more.
+The file is only ever written and read by this process on the local disk, which
+is the one setting where pickle's deserialisation risk does not apply -- do not
+point ORACLE_STATE at anything another party can write.
+
+Without this the oracle lost every round on restart, which in practice meant
+losing them constantly: the committed seed, the evaluation trace a dispute is
+opened against, and the contributor ledger carry-forward depends on all
+vanished together.
+
+Swap for Postgres when more than one process needs to serve rounds, and the
+sequential run-shapley loop for a task queue when K makes wall-clock time
+matter.
 """
 
 from __future__ import annotations
 
+import os
+import pickle
+import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+# Empty disables persistence, which is what the test suite runs with.
+STATE_PATH = os.environ.get("ORACLE_STATE", str(Path(__file__).resolve().parent / ".state" / "rounds.pkl"))
 
 
 @dataclass
@@ -108,3 +125,44 @@ def reset() -> None:
     _rounds.clear()
     _contributor_ledger.clear()
     _next_id = 1
+
+
+def save() -> None:
+    """Mirror state to disk. Written to a temporary file and moved into place,
+    so an interrupted write cannot leave a half-serialised file behind that
+    fails to load on the next start."""
+    if not STATE_PATH:
+        return
+    path = Path(STATE_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"rounds": _rounds, "next_id": _next_id, "ledger": _contributor_ledger}
+
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            pickle.dump(payload, fh)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def load() -> bool:
+    """Restore state written by a previous run. Returns whether anything loaded."""
+    global _next_id
+    if not STATE_PATH or not Path(STATE_PATH).exists():
+        return False
+    try:
+        with open(STATE_PATH, "rb") as fh:
+            payload = pickle.load(fh)
+    except Exception:
+        # A state file this process cannot read is not worth crashing over:
+        # starting empty loses rounds, refusing to start loses the service.
+        return False
+
+    _rounds.clear()
+    _rounds.update(payload.get("rounds", {}))
+    _contributor_ledger.clear()
+    _contributor_ledger.update(payload.get("ledger", {}))
+    _next_id = payload.get("next_id", 1)
+    return True

@@ -104,7 +104,7 @@ export default function PortalApp() {
             roundId={roundId}
             address={wallet.address}
             contributorRegistry={registry}
-            merkleDistributor={distributor}
+            onOpenMarket={() => setView("market")}
             onBack={() => setView("register")}
           />
         )}
