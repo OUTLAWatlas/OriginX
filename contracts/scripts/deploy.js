@@ -1,5 +1,6 @@
 // Local dev deploy: ModelRegistry + DisputeGame + ContributorRegistry +
-// TestToken + MerkleDistributor, writing addresses + ABIs the frontend reads.
+// TestToken + MerkleDistributor + ModelMarketplace, writing addresses + ABIs
+// the frontend reads.
 const fs = require("fs");
 const path = require("path");
 const hre = require("hardhat");
@@ -19,6 +20,9 @@ async function main() {
   const merkleDistributor = await (
     await ethers.getContractFactory("MerkleDistributor")
   ).deploy(await rewardToken.getAddress(), operator.address);
+  const modelMarketplace = await (
+    await ethers.getContractFactory("ModelMarketplace")
+  ).deploy(await rewardToken.getAddress(), await disputeGame.getAddress(), operator.address);
 
   const addresses = {
     chainId: Number((await ethers.provider.getNetwork()).chainId),
@@ -28,6 +32,7 @@ async function main() {
     ContributorRegistry: await contributorRegistry.getAddress(),
     RewardToken: await rewardToken.getAddress(),
     MerkleDistributor: await merkleDistributor.getAddress(),
+    ModelMarketplace: await modelMarketplace.getAddress(),
   };
 
   const outDir = path.join(__dirname, "..", "deployments");
@@ -39,7 +44,15 @@ async function main() {
   fs.mkdirSync(frontendDir, { recursive: true });
   fs.writeFileSync(path.join(frontendDir, "addresses.json"), JSON.stringify(addresses, null, 2));
 
-  for (const name of ["ModelRegistry", "DisputeGame", "ContributorRegistry", "MerkleDistributor", "TestToken"]) {
+  const abiNames = [
+    "ModelRegistry",
+    "DisputeGame",
+    "ContributorRegistry",
+    "MerkleDistributor",
+    "ModelMarketplace",
+    "TestToken",
+  ];
+  for (const name of abiNames) {
     const artifact = await hre.artifacts.readArtifact(name);
     fs.writeFileSync(path.join(frontendDir, `${name}.abi.json`), JSON.stringify(artifact.abi, null, 2));
   }

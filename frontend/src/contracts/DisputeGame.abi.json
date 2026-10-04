@@ -24,6 +24,12 @@
         "internalType": "address",
         "name": "challenger",
         "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "enum DisputeGame.DisputeKind",
+        "name": "kind",
+        "type": "uint8"
       }
     ],
     "name": "DisputeInitiated",
@@ -277,6 +283,30 @@
     "type": "function"
   },
   {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "disputeId",
+        "type": "uint256"
+      }
+    ],
+    "name": "disputeChallengerAndState",
+    "outputs": [
+      {
+        "internalType": "address",
+        "name": "challenger",
+        "type": "address"
+      },
+      {
+        "internalType": "enum DisputeGame.GameState",
+        "name": "state",
+        "type": "uint8"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [],
     "name": "disputeCount",
     "outputs": [
@@ -368,6 +398,11 @@
         "internalType": "enum DisputeGame.GameState",
         "name": "state",
         "type": "uint8"
+      },
+      {
+        "internalType": "enum DisputeGame.DisputeKind",
+        "name": "kind",
+        "type": "uint8"
       }
     ],
     "stateMutability": "view",
@@ -384,6 +419,11 @@
         "internalType": "uint256",
         "name": "totalEvalSteps",
         "type": "uint256"
+      },
+      {
+        "internalType": "enum DisputeGame.DisputeKind",
+        "name": "kind",
+        "type": "uint8"
       }
     ],
     "name": "initiateDispute",

@@ -25,6 +25,7 @@ from shapley.loo_filter import loo_screen
 from shapley.quality_gate import admission_bar, standalone_quality_score
 from shapley.rewards import compute_reward_amounts
 from shapley.shap_reporter import shap_report
+from shapley.shares import share_bps_by_address
 from shapley.tmc_shapley import get_permutation, make_xgboost_utility, seed_to_int, tmc_shapley
 from shapley.tree_serializer import (
     build_model_tree,
@@ -33,6 +34,7 @@ from shapley.tree_serializer import (
     model_tree_proof,
     serialize_tree_to_calldata,
 )
+import chain
 from store import Round, create_round, get_locked_score, get_round, lock_contributor_score
 
 app = FastAPI(title="ShapleyChain Oracle (MVP)")
@@ -142,6 +144,14 @@ class FinalizeDistributionResponse(BaseModel):
     amounts: dict  # address -> amount, both as strings
 
 
+class LockSharesResponse(BaseModel):
+    round_id: int
+    contributors: List[str]
+    share_bps: List[int]
+    total_bps: int
+    chain_checked: bool  # False when the chain was unreachable and the gate was skipped
+
+
 class ClaimProofResponse(BaseModel):
     address: str
     amount: str
@@ -233,6 +243,8 @@ def round_status(round_id: int) -> dict:
         "eval_trace_root": _hex(r.eval_trace_root) if r.eval_trace_root else None,
         "n_steps": len(r.tuple_hashes) if r.tuple_hashes else None,
         "reward_distribution_posted": r.reward_root is not None,
+        "share_bps": r.share_bps,
+        "shares_locked": r.share_bps is not None,
     }
 
 
@@ -417,4 +429,55 @@ def claim_proof(round_id: int, address: str) -> ClaimProofResponse:
         address=checksum,
         amount=str(r.reward_amounts[checksum]),
         merkle_proof=[_hex(p) for p in proof],
+    )
+
+
+@app.post("/oracle/rounds/{round_id}/lock-shares", response_model=LockSharesResponse)
+def lock_shares(round_id: int, require_chain: bool = True) -> LockSharesResponse:
+    """Returns the (contributors, shareBps) the operator posts to
+    ModelMarketplace.postShares, which locks this round's split permanently.
+
+    Gated on dispute outcomes read from the chain, not supplied by the caller.
+    A provider dispute that the challenger won proves this round's traversal was
+    contradicted on-chain; it does not say what the correct value is. So the
+    round is not patched with a guess, it is refused: recompute and re-post.
+    """
+    r = _require_round(round_id)
+    if r.shapley_values is None or r.contributor_addresses is None:
+        raise HTTPException(404, "no Shapley values with contributor addresses yet for this round")
+    if r.eval_trace_root is None:
+        raise HTTPException(409, "round has no evaluation trace root to check disputes against")
+
+    chain_checked = False
+    try:
+        won = chain.won_disputes_against(r.eval_trace_root, kind=chain.PROVIDER)
+        chain_checked = True
+        if won:
+            raise HTTPException(
+                409,
+                f"round {round_id} lost provider dispute(s) {won}: its posted computation was "
+                "contradicted on-chain. Recompute and re-post the round; shares cannot lock on a "
+                "result proven wrong.",
+            )
+    except chain.ChainUnavailable as e:
+        if require_chain:
+            raise HTTPException(
+                503,
+                f"cannot verify dispute outcomes ({e}). Pass require_chain=false to lock shares "
+                "without the check, which is only safe when no dispute game is deployed.",
+            )
+
+    try:
+        addresses, bps = share_bps_by_address(r.contributor_addresses, r.shapley_values)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+    r.share_bps = dict(zip(addresses, bps))
+
+    return LockSharesResponse(
+        round_id=round_id,
+        contributors=addresses,
+        share_bps=bps,
+        total_bps=sum(bps),
+        chain_checked=chain_checked,
     )

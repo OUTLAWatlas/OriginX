@@ -121,12 +121,23 @@ specific claimed value is correct*. Add a `DisputeKind` tag and branch the remed
 | Claim | "my locked score/share is too low" | "I paid for a share that was too high" |
 | Raised during | the round's challenge window, before `shareBps` locks (§4) | a purchase's hold window, before that purchase releases (§5) |
 | Resolution mechanism | same bisection + tree-proof proof, unchanged | same bisection + tree-proof proof, unchanged |
-| Remedy on challenger win | recorded value corrected before lock | that specific purchase refunds instead of releasing |
+| Remedy on challenger win | the round is invalidated: shares cannot lock until it is recomputed and re-posted | that specific purchase refunds instead of releasing |
 | Remedy on oracle win | challenger's bond slashed (as today) | challenger's bond slashed (as today) |
 
 No new verification logic — only new bookkeeping for which remedy a resolved dispute
 triggers, applied by the oracle (provider case, before posting `shareBps`) or the
 marketplace contract (buyer case, at purchase-release time).
+
+**Why a won provider dispute invalidates rather than adjusts.** An earlier draft of
+this document said a won provider dispute "bumps that contributor's payout." That is
+not implementable, and the gap only became visible while building it. The bisection
+game proves one specific claimed tree traversal was wrong; it never produces a
+corrected Shapley value, because the correct value depends on the whole computation,
+not the single step that was isolated. Patching the disputed contributor's share with
+a number nobody derived would be a guess wearing a proof's clothes. So `lock-shares`
+refuses the round outright: the posted result is proven untrustworthy, the oracle's
+bond is already slashed on-chain by `DisputeGame`, and the operator must recompute and
+re-post.
 
 ## 8. Contract-level changes
 
@@ -145,9 +156,13 @@ marketplace contract (buyer case, at purchase-release time).
 ## 9. Oracle-level changes
 
 - New standalone-quality eval function (§3.1) — subset of existing LOO code path.
-- `finalize-distribution` extended to: read resolved PROVIDER disputes before
-  computing `shareBps`; skip re-screening for auto-carried (≥8.0) contributors; apply
-  the §6 re-admission formula for everyone else.
+- `lock-shares` (built): computes `shareBps` by largest-remainder apportionment so the
+  posted shares sum to exactly 10000 (the contract reverts otherwise), and refuses to
+  lock a round that lost a provider dispute. Reads dispute state from the chain itself
+  rather than trusting the caller, the same way `/screen` refuses a client-supplied
+  validation set.
+- Still open: skip re-screening for auto-carried (≥8.0) contributors and apply the
+  §6 re-admission formula during round assembly.
 - New endpoints: record a buyer purchase and its hold-release/refund outcome; expose
   a contributor's cumulative claimable balance across rounds.
 

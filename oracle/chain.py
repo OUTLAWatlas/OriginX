@@ -1,0 +1,92 @@
+"""Read-only chain access for the oracle.
+
+The oracle must check dispute outcomes itself rather than trust a caller's
+word for them: a client-supplied "no disputes outstanding" flag is exactly
+the hole that /screen used to have with client-supplied validation sets.
+
+Read-only on purpose. Posting shares and funding the marketplace are operator
+actions signed by the operator's own key, not something this service does.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import List, Optional
+
+from web3 import Web3
+
+RPC_URL = os.environ.get("ORACLE_RPC_URL", "http://127.0.0.1:8545")
+DEPLOYMENT = os.environ.get("ORACLE_DEPLOYMENT", "localhost")
+
+_CONTRACTS_DIR = Path(__file__).resolve().parents[1] / "contracts"
+
+# Dispute.state values, mirroring DisputeGame.GameState.
+RESOLVED_CHALLENGER_WINS = 5
+RESOLVED_ORACLE_WINS = 6
+
+# DisputeKind
+PROVIDER = 0
+BUYER = 1
+
+
+class ChainUnavailable(RuntimeError):
+    """Raised when the chain can't be reached or isn't deployed."""
+
+
+def _artifact_abi(name: str) -> list:
+    path = _CONTRACTS_DIR / "artifacts" / "contracts" / f"{name}.sol" / f"{name}.json"
+    if not path.exists():
+        raise ChainUnavailable(f"missing artifact {path}; run `npx hardhat compile` in contracts/")
+    return json.loads(path.read_text())["abi"]
+
+
+def _addresses() -> dict:
+    path = _CONTRACTS_DIR / "deployments" / f"{DEPLOYMENT}.json"
+    if not path.exists():
+        raise ChainUnavailable(f"missing deployment {path}; run scripts/deploy.js first")
+    return json.loads(path.read_text())
+
+
+def connect() -> Web3:
+    w3 = Web3(Web3.HTTPProvider(RPC_URL))
+    if not w3.is_connected():
+        raise ChainUnavailable(f"no chain reachable at {RPC_URL}")
+    return w3
+
+
+def dispute_game(w3: Optional[Web3] = None):
+    w3 = w3 or connect()
+    addrs = _addresses()
+    if "DisputeGame" not in addrs:
+        raise ChainUnavailable("DisputeGame is not in the deployment file")
+    return w3.eth.contract(address=Web3.to_checksum_address(addrs["DisputeGame"]), abi=_artifact_abi("DisputeGame"))
+
+
+def won_disputes_against(eval_trace_root: bytes, kind: Optional[int] = None) -> List[int]:
+    """Dispute ids that a challenger WON against this round's evaluation trace.
+
+    The eval-trace Merkle root is what ties a dispute to a round: initiateDispute
+    commits to it, and it uniquely identifies one round's computation.
+
+    A won dispute means the oracle's traversal was contradicted on-chain, so the
+    posted result for that round is proven wrong. It does not say what the right
+    answer is -- only that this one is not it.
+    """
+    game = dispute_game()
+    count = game.functions.disputeCount().call()
+
+    won = []
+    for dispute_id in range(1, count + 1):
+        d = game.functions.disputes(dispute_id).call()
+        # Field order mirrors DisputeGame.Dispute.
+        root, state, dispute_kind = d[2], d[13], d[14]
+        if root != eval_trace_root:
+            continue
+        if state != RESOLVED_CHALLENGER_WINS:
+            continue
+        if kind is not None and dispute_kind != kind:
+            continue
+        won.append(dispute_id)
+    return won
