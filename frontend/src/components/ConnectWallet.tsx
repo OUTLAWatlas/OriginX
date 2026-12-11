@@ -16,6 +16,15 @@ export function ConnectWallet({ address, isDevFallback, connecting, onConnect }:
         {isDevFallback && (
           <span className="rounded-sm bg-custody-soft px-1.5 py-0.5 font-medium text-custody">dev signer</span>
         )}
+        {!isDevFallback && (
+          <button
+            onClick={onConnect}
+            disabled={connecting}
+            className="rounded-sm border border-rule px-2 py-1 text-ink-soft transition-colors hover:border-ink hover:text-ink disabled:opacity-50"
+          >
+            {connecting ? "Connecting…" : "Switch account"}
+          </button>
+        )}
       </div>
     );
   }

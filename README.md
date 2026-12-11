@@ -158,6 +158,14 @@ window cannot be skipped. The final lock step becomes available after that
 window expires; local-chain shortcuts are intentionally not offered in the
 hosted portal.
 
+**Live disputes.** The Dispute tab uses MetaMask for each on-chain move. Use a
+challenger account separate from the deployed operator account; the operator
+must respond as the oracle. Switch the selected MetaMask account for each
+turn, then click **Switch account** in the portal header to refresh it. Both
+accounts need at least 0.01 Base Sepolia ETH for their bond, plus gas. Each
+move refreshes the two-day response window; you do not need to wait between
+moves while both parties are available.
+
 ### Keys
 
 The portal asks MetaMask to sign operator and contributor actions. Never put a

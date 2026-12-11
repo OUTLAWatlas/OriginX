@@ -99,7 +99,7 @@ export default function PortalApp() {
             onRoundIdChange={setRoundId}
           />
         ) : view === "dispute" ? (
-          <DisputeGamePage roundId={roundId} />
+          <DisputeGamePage roundId={roundId} signer={wallet.signer} address={wallet.address} />
         ) : view === "market" ? (
           <Marketplace
             roundId={roundId}

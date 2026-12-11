@@ -55,19 +55,6 @@ export function OperatorConsole({ roundId, signer, address, onRoundIdChange }: O
   );
 }
 
-/** Explains why a static production bundle deliberately holds no dispute key. */
-export function NoKey({ what, does, variable }: { what: string; does: string; variable: string }) {
-  return (
-    <div className="border border-rule bg-ground-raised px-6 py-8">
-      <p className="text-sm text-ink">This build holds no {what} key.</p>
-      <p className="mt-2 text-xs leading-relaxed text-ink-soft">
-        This action needs {variable}. Never add a private key to a public frontend build. To {does}, run the portal
-        locally against a disposable test chain and test-only keys.
-      </p>
-    </div>
-  );
-}
-
 function OperatorConsoleWithSigner({ roundId, signer, address, onRoundIdChange }: OperatorConsoleProps) {
   const [chainState, setChainState] = useState<ChainState | null>(null);
   const [round, setRound] = useState<RoundStatus | null>(null);

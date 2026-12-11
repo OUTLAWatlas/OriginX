@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { Contract, JsonRpcProvider, Wallet } from "ethers";
+import type { Signer } from "ethers";
 
 import { CopyField } from "../components/CopyField";
 import { Stamp } from "../components/Stamp";
 import { getRoundStatus, type ContributorMarginals, type PointSums, type RoundStatus } from "../lib/api";
 import { demoKey, RPC_URL } from "../lib/env";
-import { NoKey } from "./OperatorConsole";
 import { ADDRESSES } from "../lib/contracts";
 import modelRegistryAbi from "../contracts/ModelRegistry.abi.json";
 import disputeGameAbi from "../contracts/DisputeGame.abi.json";
@@ -28,12 +28,12 @@ import {
   type DisputeState,
 } from "../lib/dispute";
 
-// A dispute needs two adversaries, so a single-wallet browser cannot play one
-// alone; this page drives both sides. It can only do that with two keys this
-// build is allowed to hold -- see lib/env.ts. On a real network each side
-// brings its own wallet instead.
-const CHALLENGER_KEY = demoKey("challenger");
-const ORACLE_KEY = demoKey("oracle");
+// Published Hardhat keys are only used by the local development simulator.
+// Hosted builds always require the actual challenger and operator wallets.
+const CHALLENGER_KEY = import.meta.env.DEV ? demoKey("challenger") : null;
+const ORACLE_KEY = import.meta.env.DEV ? demoKey("oracle") : null;
+const LOCAL_SIMULATION = Boolean(CHALLENGER_KEY && ORACLE_KEY);
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
 // Which validation point the demo challenger picks. Any one works.
 const POINT = 0;
@@ -109,14 +109,11 @@ function phaseIndex(d: DisputeState | null): number {
   }
 }
 
-export function DisputeGamePage({ roundId }: { roundId: number }) {
-  if (!CHALLENGER_KEY || !ORACLE_KEY) {
-    return <NoKey what="challenger or oracle" does="play a dispute" variable="VITE_CHALLENGER_KEY / VITE_ORACLE_KEY" />;
-  }
-  return <DisputeGameWithKeys roundId={roundId} />;
+export function DisputeGamePage({ roundId, signer, address }: { roundId: number; signer: Signer; address: string }) {
+  return <DisputeGameWithWallet roundId={roundId} signer={signer} address={address} />;
 }
 
-function DisputeGameWithKeys({ roundId }: { roundId: number }) {
+function DisputeGameWithWallet({ roundId, signer, address }: { roundId: number; signer: Signer; address: string }) {
   const [round, setRound] = useState<RoundStatus | null>(null);
   const [dispute, setDispute] = useState<DisputeState | null>(null);
   const [commitment, setCommitment] = useState<PointSums | null>(null);
@@ -127,14 +124,40 @@ function DisputeGameWithKeys({ roundId }: { roundId: number }) {
   const [loading, setLoading] = useState(true);
   const [validationOnChain, setValidationOnChain] = useState(false);
 
+  const isOperator = address.toLowerCase() === ADDRESSES.operator.toLowerCase();
+  const activeDispute = dispute && !isResolved(dispute.state) ? dispute : null;
+  const oracleMove =
+    activeDispute?.state === "awaiting_response" ||
+    activeDispute?.state === "awaiting_reveal" ||
+    activeDispute?.state === "awaiting_partial_sums" ||
+    activeDispute?.state === "awaiting_tree_proof";
+  const requiredAddress = activeDispute
+    ? oracleMove
+      ? activeDispute.oracle.toLowerCase() === ZERO_ADDRESS
+        ? ADDRESSES.operator
+        : activeDispute.oracle
+      : activeDispute.challenger
+    : null;
+  const canTakeNextMove = LOCAL_SIMULATION
+    ? true
+    : requiredAddress
+      ? address.toLowerCase() === requiredAddress.toLowerCase()
+      : !isOperator;
+
   const games = useCallback(() => {
-    if (!CHALLENGER_KEY || !ORACLE_KEY) throw new Error("this build holds no dispute keys");
     const provider = new JsonRpcProvider(RPC_URL, undefined, { cacheTimeout: -1 });
+    if (LOCAL_SIMULATION && CHALLENGER_KEY && ORACLE_KEY) {
+      return {
+        asChallenger: new Contract(ADDRESSES.DisputeGame, disputeGameAbi, new Wallet(CHALLENGER_KEY, provider)),
+        asOracle: new Contract(ADDRESSES.DisputeGame, disputeGameAbi, new Wallet(ORACLE_KEY, provider)),
+      };
+    }
+    const connectedGame = new Contract(ADDRESSES.DisputeGame, disputeGameAbi, signer);
     return {
-      asChallenger: new Contract(ADDRESSES.DisputeGame, disputeGameAbi, new Wallet(CHALLENGER_KEY, provider)),
-      asOracle: new Contract(ADDRESSES.DisputeGame, disputeGameAbi, new Wallet(ORACLE_KEY, provider)),
+      asChallenger: connectedGame,
+      asOracle: connectedGame,
     };
-  }, []);
+  }, [signer]);
 
   const refresh = useCallback(async () => {
     try {
@@ -161,6 +184,14 @@ function DisputeGameWithKeys({ roundId }: { roundId: number }) {
   }, [refresh]);
 
   async function step(label: string, fn: () => Promise<string>) {
+    if (!canTakeNextMove) {
+      setError(
+        requiredAddress
+          ? `This move requires ${requiredAddress}. Switch MetaMask to that account and refresh the connected wallet.`
+          : "Open a dispute from a challenger account different from the deployed operator.",
+      );
+      return;
+    }
     setBusy(label);
     setError(null);
     try {
@@ -203,11 +234,36 @@ function DisputeGameWithKeys({ roundId }: { roundId: number }) {
       </div>
 
       <div className="border border-custody/30 bg-custody-soft/50 px-4 py-3">
-        <p className="text-xs leading-relaxed text-custody">
-          A dispute has two adversaries, so a single wallet cannot play one. This page holds both local test keys
-          and drives each side in turn, to show the mechanism. On a real network the challenger and the oracle each
-          sign for themselves.
-        </p>
+        {LOCAL_SIMULATION ? (
+          <p className="text-xs leading-relaxed text-custody">
+            Local test mode drives both sides with published Hardhat test accounts. These keys are only safe on the
+            local development chain.
+          </p>
+        ) : (
+          <div className="text-xs leading-relaxed text-custody">
+            <p>
+              Live disputes use two separate accounts: a challenger and the deployed operator (oracle). Switch the
+              selected MetaMask account for each side, then click <strong>Switch account</strong> in the page header.
+            </p>
+            <p className="mt-1">
+              Current account: <span className="break-all font-mono">{address}</span>
+            </p>
+            <p className="mt-1">
+              {requiredAddress
+                ? `Next move requires ${oracleMove ? "the oracle" : "the challenger"}: ${requiredAddress}`
+                : "Opening a dispute requires a challenger account different from the operator."}
+            </p>
+            <p className="mt-1">
+              Both accounts need at least 0.01 Base Sepolia ETH for their dispute bond, plus gas. Each move refreshes
+              the two-day response window.
+            </p>
+            {!canTakeNextMove && (
+              <p className="mt-2 font-medium">
+                The selected account cannot perform the next move. Switch to the required account before continuing.
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       {error && (
@@ -289,7 +345,7 @@ function DisputeGameWithKeys({ roundId }: { roundId: number }) {
           {!dispute || resolved ? (
             <>
               <button
-                disabled={busy !== null}
+                disabled={busy !== null || !canTakeNextMove}
                 onClick={() =>
                   step("opening", async () => {
                     const { asChallenger } = games();
@@ -310,7 +366,7 @@ function DisputeGameWithKeys({ roundId }: { roundId: number }) {
                 {busy ? "Working…" : resolved ? "Dispute a step again" : "Dispute a step"}
               </button>
               <button
-                disabled={busy !== null || subject < 0}
+                disabled={busy !== null || !canTakeNextMove || subject < 0}
                 title={subject < 0 ? "This round has no contributor with a payout to dispute" : undefined}
                 onClick={() =>
                   step("opening", async () => {
@@ -335,7 +391,7 @@ function DisputeGameWithKeys({ roundId }: { roundId: number }) {
             </>
           ) : dispute.state === "awaiting_response" ? (
             <button
-              disabled={busy !== null}
+              disabled={busy !== null || !canTakeNextMove}
               onClick={() =>
                 step("responding", async () => {
                   await respondToDispute(games().asOracle, dispute.id);
@@ -348,7 +404,7 @@ function DisputeGameWithKeys({ roundId }: { roundId: number }) {
             </button>
           ) : dispute.state === "bisecting_trace" ? (
             <button
-              disabled={busy !== null}
+              disabled={busy !== null || !canTakeNextMove}
               onClick={() =>
                 step("bisecting", async () => {
                   const mid = Math.floor((dispute.l1Lo + dispute.l1Hi) / 2);
@@ -362,7 +418,7 @@ function DisputeGameWithKeys({ roundId }: { roundId: number }) {
             </button>
           ) : dispute.state === "awaiting_reveal" ? (
             <button
-              disabled={busy !== null}
+              disabled={busy !== null || !canTakeNextMove}
               onClick={() =>
                 step("revealing", async () => {
                   const score = await revealStep(games().asOracle, roundId, dispute);
@@ -375,7 +431,7 @@ function DisputeGameWithKeys({ roundId }: { roundId: number }) {
             </button>
           ) : dispute.state === "awaiting_point" ? (
             <button
-              disabled={busy !== null}
+              disabled={busy !== null || !canTakeNextMove}
               onClick={() =>
                 step("challenging", async () => {
                   await challengePoint(games().asChallenger, roundId, dispute, POINT);
@@ -391,7 +447,7 @@ function DisputeGameWithKeys({ roundId }: { roundId: number }) {
               {[true, false].map((honest) => (
                 <button
                   key={String(honest)}
-                  disabled={busy !== null}
+                  disabled={busy !== null || !canTakeNextMove}
                   onClick={() =>
                     step("committing", async () => {
                       if (isShares) {
@@ -416,7 +472,7 @@ function DisputeGameWithKeys({ roundId }: { roundId: number }) {
             </>
           ) : dispute.state === "bisecting_trees" ? (
             <button
-              disabled={busy !== null || !(isShares ? marginals : commitment)}
+              disabled={busy !== null || !canTakeNextMove || !(isShares ? marginals : commitment)}
               onClick={() =>
                 step("bisecting", async () => {
                   const mid = Math.floor((dispute.l2Lo + dispute.l2Hi) / 2);
@@ -433,7 +489,7 @@ function DisputeGameWithKeys({ roundId }: { roundId: number }) {
             </button>
           ) : (
             <button
-              disabled={busy !== null || !(isShares ? marginals : commitment)}
+              disabled={busy !== null || !canTakeNextMove || !(isShares ? marginals : commitment)}
               onClick={() =>
                 step("proving", async () => {
                   if (isShares) {
@@ -450,9 +506,9 @@ function DisputeGameWithKeys({ roundId }: { roundId: number }) {
             </button>
           )}
         </div>
-        {dispute && !resolved && (
+        {LOCAL_SIMULATION && dispute && !resolved && (
           <button
-            disabled={busy !== null}
+            disabled={busy !== null || !canTakeNextMove}
             onClick={() =>
               step("opening", async () => {
                 const { asChallenger } = games();

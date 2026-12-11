@@ -33,9 +33,10 @@ export const ORACLE_URL: string = import.meta.env.VITE_ORACLE_URL || "/api";
  * A caller that gets null must not proceed: it has no key, by design.
  */
 export function demoKey(role: DemoRole): string | null {
+  if (!import.meta.env.DEV) return null;
   const supplied = import.meta.env[`VITE_${role.toUpperCase()}_KEY`];
   if (supplied) return supplied as string;
-  return import.meta.env.DEV ? DEV_KEYS[role] : null;
+  return DEV_KEYS[role];
 }
 
 /** Whether these keys are Hardhat's published ones rather than this build's own. */
