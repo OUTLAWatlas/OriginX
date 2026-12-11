@@ -99,6 +99,30 @@ describe("ContributorRegistry", function () {
     await expect(registry.revealSeed(ROUND)).to.be.revertedWith("ContributorRegistry: seed already revealed");
   });
 
+  it("returns a stake only after the lock, only once, and keeps the registration", async function () {
+    const { operator, alice, bob, registry } = await deploy();
+    await registry.connect(alice).registerContributor(ROUND, datasetHash, "Qm123", { value: MIN_STAKE });
+    await expect(registry.connect(alice).withdrawStake(ROUND)).to.be.revertedWith(
+      "ContributorRegistry: registration still open"
+    );
+
+    await registry.connect(operator).closeRegistration(ROUND);
+    await expect(registry.connect(alice).withdrawStake(ROUND)).to.be.revertedWith(
+      "ContributorRegistry: stake still locked"
+    );
+
+    await network.provider.send("evm_increaseTime", [7 * 24 * 3600 + 1]);
+    await network.provider.send("evm_mine");
+    await expect(registry.connect(bob).withdrawStake(ROUND)).to.be.revertedWith(
+      "ContributorRegistry: nothing to withdraw"
+    );
+    await expect(registry.connect(alice).withdrawStake(ROUND)).to.changeEtherBalance(alice, MIN_STAKE);
+    await expect(registry.connect(alice).withdrawStake(ROUND)).to.be.revertedWith(
+      "ContributorRegistry: nothing to withdraw"
+    );
+    expect((await registry.contributors(ROUND, alice.address)).datasetHash).to.equal(datasetHash);
+  });
+
   it("keeps each round's seed separate", async function () {
     const { operator, alice, registry } = await deploy();
     await registry.connect(alice).registerContributor(ROUND, datasetHash, "Qm123", { value: MIN_STAKE });

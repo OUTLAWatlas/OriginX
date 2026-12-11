@@ -19,7 +19,8 @@ export async function fetchContributorInfo(
     ipfsCID: info.ipfsCID,
     stakedAmount: info.stakedAmount,
     registeredAtBlock: info.registeredAtBlock,
-    isRegistered: info.stakedAmount > 0n,
+    // not stakedAmount: that returns to zero once the stake is withdrawn
+    isRegistered: info.registeredAtBlock > 0n,
   };
 }
 

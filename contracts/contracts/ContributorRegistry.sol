@@ -35,12 +35,15 @@ contract ContributorRegistry {
 
     uint256 public constant MIN_STAKE = 0.01 ether;
     uint256 public constant SEED_DELAY_BLOCKS = 2;
+    /// @notice How long after registration closes a stake stays locked.
+    uint256 public constant STAKE_LOCK = 7 days;
 
     address public immutable operator;
 
     mapping(uint256 => RoundState) public roundState;
     mapping(uint256 => uint256) public seedRevealBlock;
     mapping(uint256 => bytes32) public seed;
+    mapping(uint256 => uint256) public closedAt;
     mapping(uint256 => mapping(address => ContributorInfo)) public contributors;
     mapping(uint256 => address[]) public contributorList;
 
@@ -48,6 +51,7 @@ contract ContributorRegistry {
     event ContributorRegistered(uint256 indexed roundId, address indexed contributor, bytes32 datasetHash, string ipfsCID);
     event RegistrationClosed(uint256 indexed roundId, uint256 nContributors, uint256 seedRevealBlock);
     event SeedRevealed(uint256 indexed roundId, bytes32 seed);
+    event StakeWithdrawn(uint256 indexed roundId, address indexed contributor, uint256 amount);
 
     constructor(address _operator) {
         operator = _operator;
@@ -66,7 +70,7 @@ contract ContributorRegistry {
     function registerContributor(uint256 roundId, bytes32 datasetHash, string calldata ipfsCID) external payable {
         require(roundState[roundId] == RoundState.OPEN, "ContributorRegistry: registration not open");
         require(msg.value >= MIN_STAKE, "ContributorRegistry: insufficient stake");
-        require(contributors[roundId][msg.sender].stakedAmount == 0, "ContributorRegistry: already registered");
+        require(contributors[roundId][msg.sender].registeredAtBlock == 0, "ContributorRegistry: already registered");
 
         contributors[roundId][msg.sender] = ContributorInfo({
             datasetHash: datasetHash,
@@ -85,6 +89,7 @@ contract ContributorRegistry {
         require(contributorList[roundId].length > 0, "ContributorRegistry: no contributors");
 
         roundState[roundId] = RoundState.CLOSED;
+        closedAt[roundId] = block.timestamp;
         seedRevealBlock[roundId] = block.number + SEED_DELAY_BLOCKS;
 
         emit RegistrationClosed(roundId, contributorList[roundId].length, seedRevealBlock[roundId]);
@@ -100,6 +105,21 @@ contract ContributorRegistry {
         seed[roundId] = s;
 
         emit SeedRevealed(roundId, s);
+    }
+
+    /// @notice Returns a contributor's stake once the lock has passed. The
+    /// registration record stays: carry-forward still depends on it.
+    function withdrawStake(uint256 roundId) external {
+        require(roundState[roundId] == RoundState.CLOSED, "ContributorRegistry: registration still open");
+        require(block.timestamp >= closedAt[roundId] + STAKE_LOCK, "ContributorRegistry: stake still locked");
+        uint256 amount = contributors[roundId][msg.sender].stakedAmount;
+        require(amount > 0, "ContributorRegistry: nothing to withdraw");
+
+        contributors[roundId][msg.sender].stakedAmount = 0;
+        (bool ok,) = msg.sender.call{value: amount}("");
+        require(ok, "ContributorRegistry: transfer failed");
+
+        emit StakeWithdrawn(roundId, msg.sender, amount);
     }
 
     function contributorCount(uint256 roundId) external view returns (uint256) {

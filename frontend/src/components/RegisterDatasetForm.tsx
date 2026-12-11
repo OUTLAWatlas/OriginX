@@ -191,7 +191,7 @@ export function RegisterDatasetForm({ roundId, address, contributorRegistry, onR
             <p className="text-sm font-medium text-tag-ink">Confirm before staking</p>
             <p className="mt-1 text-xs text-ink-soft">
               This publishes <span className="font-medium text-ink">{stage.fileName}</span> at a public IPFS address
-              and locks 0.01 ETH until this round finalizes. This can't be undone.
+              and locks 0.01 ETH until 7 days after registration closes. Publishing can't be undone.
             </p>
             <div className="mt-3 flex items-center gap-3">
               <button
