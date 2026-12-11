@@ -45,13 +45,6 @@ export interface PartialSumCommitment {
   input_x_hash: string;
 }
 
-export interface PartialSumProof {
-  tree_index: number;
-  partial_sum: number;
-  merkle_proof: string[];
-  root: string;
-}
-
 export interface TreeParams {
   tree_index: number;
   tree_params_hex: string;
@@ -118,6 +111,21 @@ export function getRoundStatus(roundId: number): Promise<RoundStatus> {
   return request(`/oracle/rounds/${roundId}`);
 }
 
+export interface LockedShares {
+  round_id: number;
+  contributors: string[];
+  share_bps: number[];
+  total_bps: number;
+  chain_checked: boolean;
+  k_rounds: number;
+  estimated_bps_gap: number;
+}
+
+export function lockShares(roundId: number, operatorSignature: string): Promise<LockedShares> {
+  const q = new URLSearchParams({ operator_signature: operatorSignature });
+  return request(`/oracle/rounds/${roundId}/lock-shares?${q}`, { method: "POST" });
+}
+
 export function getShapReport(roundId: number): Promise<ShapReport> {
   return request(`/oracle/rounds/${roundId}/shap-report`);
 }
@@ -135,10 +143,6 @@ export function commitPartialSums(roundId: number, validationPoint: number[]): P
     method: "POST",
     body: JSON.stringify({ validation_point: validationPoint }),
   });
-}
-
-export function getPartialSumProof(roundId: number, treeIndex: number): Promise<PartialSumProof> {
-  return request(`/dispute/rounds/${roundId}/partial-sum-proof/${treeIndex}`);
 }
 
 export function getTreeParams(roundId: number, treeIndex: number): Promise<TreeParams> {
