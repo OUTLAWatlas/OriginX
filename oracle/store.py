@@ -53,6 +53,7 @@ class Round:
     validation_y: Optional[Any] = None  # paired with validation_X, sealed via commit-validation-set
     accepted_datasets: List[Any] = field(default_factory=list)  # (X, y) tuples, grows as LOO approves
     share_bps: Optional[Dict[str, int]] = None  # locked split posted to ModelMarketplace
+    from_chain: bool = False  # valued with the on-chain seed and registered contributors only
 
 
 _rounds: Dict[int, Round] = {}

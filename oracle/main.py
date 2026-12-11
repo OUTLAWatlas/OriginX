@@ -106,7 +106,9 @@ class ContributorData(BaseModel):
 
 class RunShapleyRequest(BaseModel):
     operator_signature: Optional[str] = None
-    seed_hex: str
+    # Only for the inline path. With use_registered_set the seed is read from the
+    # chain, and a different one here is refused.
+    seed_hex: Optional[str] = None
     # Supplied inline for the low-level/synthetic path (the dispute demo). Set
     # use_registered_set instead to value the round's real screened + carried
     # contributors, which is the path a live round takes.
@@ -251,6 +253,27 @@ def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
             )
         if r.validation_X is None or r.validation_y is None:
             raise HTTPException(409, "validation set not committed yet for this round")
+        # The operator picks neither the seed nor who is in: both come from the
+        # chain, or the operator could try seeds until the split suited them.
+        try:
+            seed_hex = chain.round_seed(round_id)
+            if seed_hex is None:
+                raise HTTPException(409, f"round {round_id} has no seed revealed on-chain yet")
+            records = [
+                rec
+                for rec in records
+                if chain.is_registered(
+                    rec.earned_in_round,
+                    rec.address,
+                    dataset_hash(canonical_dataset_bytes(rec.dataset[0].tolist(), rec.dataset[1].tolist())),
+                )
+            ]
+        except chain.ChainUnavailable as e:
+            raise HTTPException(503, f"cannot read the seed and registrations from the chain ({e})")
+        if req.seed_hex and seed_to_int(req.seed_hex) != seed_to_int(seed_hex):
+            raise HTTPException(409, "seed_hex does not match the seed revealed on-chain")
+        if not records:
+            raise HTTPException(409, "no contributor above the bar has registered and staked on-chain")
         datasets = [rec.dataset for rec in records]
         supplied_addresses = [rec.address for rec in records]
         val_X, val_y = r.validation_X, r.validation_y
@@ -260,12 +283,15 @@ def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
         datasets = [(np.array(c.X), np.array(c.y)) for c in req.contributors]
         supplied_addresses = [c.address for c in req.contributors]
         val_X, val_y = np.array(req.validation_X), np.array(req.validation_y)
+        if not req.seed_hex:
+            raise HTTPException(422, "seed_hex is required when contributors are supplied inline")
+        seed_hex = req.seed_hex
     n = len(datasets)
 
     utility = make_xgboost_utility(datasets, val_X, val_y, req.model_params)
-    shapley_values = tmc_shapley(req.seed_hex, n, utility, k_rounds=req.k_rounds)
+    shapley_values = tmc_shapley(seed_hex, n, utility, k_rounds=req.k_rounds)
 
-    seed_int = seed_to_int(req.seed_hex)
+    seed_int = seed_to_int(seed_hex)
     tuples, hashes = [], []
     for k in range(req.k_rounds):
         perm = get_permutation(seed_int, k, n)
@@ -287,6 +313,7 @@ def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
             v_prev = v_curr
 
     r.shapley_values = shapley_values
+    r.from_chain = req.use_registered_set
     r.tuple_hashes = hashes
     r.tuples = tuples
     r.eval_trace_root = build_eval_trace_tree(hashes)
@@ -580,6 +607,13 @@ def lock_shares(
             f"share gap is about {gap:.0f} bps, over the {tolerance_bps:.0f} bps tolerance. "
             f"Recompute at K>={minimum_k_for(tolerance_bps)}, or pass a higher tolerance_bps "
             "to lock a split this imprecise deliberately.",
+        )
+
+    if require_chain and not r.from_chain:
+        raise HTTPException(
+            409,
+            f"round {round_id} was valued from caller-supplied inputs, not the on-chain seed and "
+            "registrations. Recompute with use_registered_set=true.",
         )
 
     chain_checked = False

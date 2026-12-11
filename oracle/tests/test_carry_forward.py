@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+import chain
 import store
 from main import app
 from shapley.quality_gate import AUTO_CARRY_BAR
@@ -78,7 +79,14 @@ def test_assembly_is_stable_rather_than_insertion_ordered():
     assert first == second == sorted([A, B, C])
 
 
-def test_run_shapley_can_value_the_assembled_set_instead_of_a_supplied_one():
+SEED = "0x" + "cd" * 32
+
+
+def _round_ready_to_value(monkeypatch, registered):
+    """A round with a validation set and two qualifying contributors, of whom
+    only `registered` have staked on-chain."""
+    monkeypatch.setattr(chain, "round_seed", lambda round_id: SEED)
+    monkeypatch.setattr(chain, "is_registered", lambda round_id, address, digest: address in registered)
     round_id = _new_round()
     val_X = np.random.default_rng(9).normal(size=(40, 2))
     val_y = (val_X[:, 0] + val_X[:, 1] > 0).astype(int)
@@ -88,20 +96,47 @@ def test_run_shapley_can_value_the_assembled_set_instead_of_a_supplied_one():
     )
     store.lock_contributor_score(A, 9.2, _dataset(1), round_id)
     store.lock_contributor_score(B, 8.4, _dataset(2), round_id)
+    return round_id
 
-    resp = client.post(
+
+def _value(round_id, **extra):
+    return client.post(
         f"/oracle/rounds/{round_id}/run-shapley",
         json={
-            "seed_hex": "0x" + "cd" * 32,
             "use_registered_set": True,
             "k_rounds": 3,
             "model_params": {"n_estimators": 4, "max_depth": 2, "learning_rate": 0.4},
+            **extra,
         },
     )
+
+
+def test_run_shapley_can_value_the_assembled_set_instead_of_a_supplied_one(monkeypatch):
+    round_id = _round_ready_to_value(monkeypatch, registered={A, B})
+    resp = _value(round_id)
     assert resp.status_code == 200, resp.text
     assert len(resp.json()["shapley_values"]) == 2
     # Addresses come from the ledger, so the round can go straight to locking.
     assert store.get_round(round_id).contributor_addresses == [B, A]
+
+
+def test_a_contributor_who_never_staked_is_not_valued(monkeypatch):
+    round_id = _round_ready_to_value(monkeypatch, registered={A})
+    assert _value(round_id).status_code == 200
+    assert store.get_round(round_id).contributor_addresses == [A]
+
+
+def test_the_operator_cannot_choose_the_seed(monkeypatch):
+    round_id = _round_ready_to_value(monkeypatch, registered={A, B})
+    resp = _value(round_id, seed_hex="0x" + "ab" * 32)
+    assert resp.status_code == 409
+    assert "does not match" in resp.json()["detail"]
+
+
+def test_valuation_waits_for_the_seed_to_be_revealed(monkeypatch):
+    round_id = _round_ready_to_value(monkeypatch, registered={A, B})
+    monkeypatch.setattr(chain, "round_seed", lambda round_id: None)
+    assert _value(round_id).status_code == 409
 
 
 def test_registered_set_run_refuses_when_nobody_clears_the_bar():

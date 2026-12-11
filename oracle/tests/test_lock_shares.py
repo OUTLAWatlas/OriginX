@@ -28,6 +28,7 @@ def _round_with_shapley(monkeypatch, addresses, values):
     round_id = resp.json()["round_id"]
     r = store.get_round(round_id)
     r.shapley_values = values
+    r.from_chain = True
     r.contributor_addresses = addresses
     r.eval_trace_root = b"r" * 32
     # K=200 per contributor: comfortably inside the default precision tolerance,
@@ -62,6 +63,16 @@ def test_refuses_to_lock_a_round_that_lost_a_provider_dispute(monkeypatch):
     # The round is refused, not patched with a guessed correction.
     assert "contradicted on-chain" in resp.json()["detail"]
     assert store.get_round(round_id).share_bps is None
+
+
+def test_refuses_to_lock_a_round_valued_from_caller_supplied_inputs(monkeypatch):
+    monkeypatch.setattr(chain, "won_disputes_against", lambda root, kind=None: [])
+    round_id = _round_with_shapley(monkeypatch, [A, B], [0.03, 0.01])
+    store.get_round(round_id).from_chain = False
+
+    resp = client.post(f"/oracle/rounds/{round_id}/lock-shares")
+    assert resp.status_code == 409
+    assert "on-chain seed" in resp.json()["detail"]
 
 
 def test_unreachable_chain_blocks_locking_by_default(monkeypatch):

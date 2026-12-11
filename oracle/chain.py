@@ -56,12 +56,33 @@ def connect() -> Web3:
     return w3
 
 
-def dispute_game(w3: Optional[Web3] = None):
+def _contract(name: str, w3: Optional[Web3] = None):
     w3 = w3 or connect()
     addrs = _addresses()
-    if "DisputeGame" not in addrs:
-        raise ChainUnavailable("DisputeGame is not in the deployment file")
-    return w3.eth.contract(address=Web3.to_checksum_address(addrs["DisputeGame"]), abi=_artifact_abi("DisputeGame"))
+    if name not in addrs:
+        raise ChainUnavailable(f"{name} is not in the deployment file")
+    return w3.eth.contract(address=Web3.to_checksum_address(addrs[name]), abi=_artifact_abi(name))
+
+
+def dispute_game(w3: Optional[Web3] = None):
+    return _contract("DisputeGame", w3)
+
+
+def round_seed(round_id: int) -> Optional[str]:
+    """The seed revealed on-chain for this round, or None if not revealed yet."""
+    seed = _contract("ContributorRegistry").functions.seed(round_id).call()
+    return "0x" + seed.hex() if any(seed) else None
+
+
+def is_registered(round_id: int, address: str, dataset_hash: bytes) -> bool:
+    """Whether `address` staked on exactly this dataset in this round.
+
+    A withdrawn stake still counts: the registration record is permanent.
+    """
+    info = _contract("ContributorRegistry").functions.contributors(round_id, address).call()
+    # Field order mirrors ContributorRegistry.ContributorInfo.
+    committed_hash, registered_at = info[0], info[3]
+    return registered_at > 0 and committed_hash == dataset_hash
 
 
 def won_disputes_against(eval_trace_root: bytes, kind: Optional[int] = None) -> List[int]:
