@@ -88,7 +88,7 @@ export function BisectionSpecimen() {
 
       <div className="px-5 py-7 sm:px-7">
         {/* The whole trace, with the contested interval drawn inside it. */}
-        <div className="relative h-20 w-full border border-rule bg-ground">
+        <div className="relative h-20 w-full overflow-hidden border border-rule bg-ground">
           <div className="absolute inset-0 flex items-stretch justify-between px-px" aria-hidden="true">
             {Array.from({ length: TICKS }, (_, i) => (
               <span

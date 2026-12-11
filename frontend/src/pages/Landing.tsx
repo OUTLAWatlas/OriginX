@@ -75,13 +75,15 @@ export function Landing() {
       {/* Hero */}
       <section className="mx-auto max-w-6xl px-6 pb-10 pt-16 sm:pt-24">
         <h2 className="max-w-4xl text-[clamp(2.5rem,6.4vw,4.75rem)] font-semibold leading-[1.04] tracking-[-0.03em] text-ink">
-          One wrong number in 36,864. Found in 15 questions.
+          One wrong number in 36,864.{" "}
+          <span className="text-tag">Found in 15 questions.</span>
         </h2>
         <div className="mt-8 grid gap-x-16 gap-y-8 lg:grid-cols-[minmax(0,34rem)_auto] lg:items-end">
           <p className="text-base leading-relaxed text-ink-soft">
-            OriginX pays data contributors by what their data measurably added to a trained model, not by a flat
-            fee per upload. Every figure behind a payout is committed before it is claimed, and any one of them
-            can be contested down to a single computation the chain runs itself.
+            OriginX pays data contributors by{" "}
+            <span className="font-medium text-ink">what their data measurably added</span> to a trained model, not
+            by a flat fee per upload. Every figure behind a payout is committed before it is claimed, and any one
+            of them can be contested down to a single computation the chain runs itself.
           </p>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
             <button
@@ -150,7 +152,7 @@ export function Landing() {
           </h3>
           <div className="mt-10 grid gap-x-16 gap-y-12 lg:grid-cols-2">
             <div>
-              <h4 className="border-b border-rule pb-3 text-sm font-semibold uppercase tracking-wide text-ink">
+              <h4 className="border-b border-rule pb-3 text-sm font-semibold uppercase tracking-wide text-ok">
                 Settled on-chain
               </h4>
               <ul className="mt-1">
@@ -163,7 +165,7 @@ export function Landing() {
               </ul>
             </div>
             <div>
-              <h4 className="border-b border-rule pb-3 text-sm font-semibold uppercase tracking-wide text-ink">
+              <h4 className="border-b border-rule pb-3 text-sm font-semibold uppercase tracking-wide text-ink-faint">
                 Out of the chain's reach
               </h4>
               <ul className="mt-1">
@@ -246,7 +248,7 @@ export function Landing() {
       <section className="mx-auto max-w-6xl px-6 py-20">
         <div className="max-w-2xl">
           <h3 className="text-[clamp(1.75rem,3.4vw,2.5rem)] font-semibold leading-[1.1] tracking-tight text-ink">
-            Register a dataset, or try to break one.
+            Register a dataset, <span className="text-tag">or try to break one.</span>
           </h3>
           <p className="mt-4 text-base leading-relaxed text-ink-soft">
             The portal runs against a live deployment. Real screening, a real staked registration, a real

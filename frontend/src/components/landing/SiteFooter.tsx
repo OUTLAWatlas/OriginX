@@ -1,14 +1,13 @@
 import { Link } from "react-router-dom";
 
+import { Wordmark } from "../Wordmark";
+
 export function SiteFooter() {
   return (
     <footer className="border-t border-rule px-6 py-10">
       <div className="mx-auto flex max-w-3xl flex-col gap-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <div className="text-sm font-semibold tracking-wide text-ink">OriginX</div>
-            <div className="text-xs text-ink-faint">Provenance Ledger</div>
-          </div>
+          <Wordmark size="sm" />
           <nav className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-ink-soft">
             <Link to="/app" className="hover:text-ink">
               Open the portal

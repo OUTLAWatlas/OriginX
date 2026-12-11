@@ -1,15 +1,16 @@
 import { Link } from "react-router-dom";
 
+import { Wordmark } from "../Wordmark";
+
 interface SiteHeaderProps {
   nav?: boolean;
 }
 
 export function SiteHeader({ nav = true }: SiteHeaderProps) {
   return (
-    <header className="flex flex-col gap-3 border-b border-rule px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
-      <Link to="/" className="min-w-0">
-        <h1 className="text-sm font-semibold tracking-wide text-ink">OriginX</h1>
-        <p className="truncate text-xs text-ink-faint">Provenance Ledger</p>
+    <header className="flex flex-col gap-4 border-b border-rule px-6 py-5 sm:flex-row sm:items-center sm:justify-between">
+      <Link to="/" className="min-w-0" aria-label="OriginX home">
+        <Wordmark />
       </Link>
 
       {nav && (

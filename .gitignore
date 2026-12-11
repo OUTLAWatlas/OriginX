@@ -5,6 +5,7 @@ __pycache__/
 .pytest_cache/
 cache/
 artifacts/
-.impeccable/live/
+/.claude/
+/.impeccable/
 oracle/eval/cache/
 oracle/.state/

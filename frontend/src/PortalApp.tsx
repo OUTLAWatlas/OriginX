@@ -3,6 +3,7 @@ import type { Contract } from "ethers";
 import { Link } from "react-router-dom";
 
 import { ConnectWallet } from "./components/ConnectWallet";
+import { Wordmark } from "./components/Wordmark";
 import { contributorRegistry, disputeGame, merkleDistributor, modelMarketplace, rewardToken } from "./lib/contracts";
 import { connectWallet, type ConnectedWallet } from "./lib/wallet";
 import { DisputeGamePage } from "./pages/DisputeGame";
@@ -41,12 +42,12 @@ export default function PortalApp() {
   return (
     <div className="min-h-screen bg-ground">
       <header className="flex flex-col gap-3 border-b border-rule px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0">
-          <Link to="/" className="text-sm font-semibold tracking-wide text-ink hover:text-tag">
-            OriginX
-          </Link>
-          <p className="truncate text-xs text-ink-faint">Provenance Ledger: contributor portal</p>
-        </div>
+        <Link to="/" className="min-w-0" aria-label="OriginX home">
+          <Wordmark size="sm" subtitle={false} />
+          <p className="mt-1 truncate text-[9px] font-medium uppercase tracking-[0.14em] text-ink-faint">
+            Provenance Ledger: contributor portal
+          </p>
+        </Link>
         <div className="flex items-center gap-5">
           <nav className="flex items-center gap-1 text-xs">
             {([["register", "Register"], ["market", "Marketplace"], ["dispute", "Dispute"], ["operator", "Operator"]] as const).map(([key, label]) => (
