@@ -680,16 +680,18 @@ def screen(round_id: int, req: ScreenRequest) -> ScreenResponse:
 
 @app.get("/oracle/rounds/{round_id}/pending-admissions")
 def pending_admissions(round_id: int) -> dict:
-    """Contributors who passed screening and staked, but whom the chain has not
-    admitted yet. The operator submits each to ContributorRegistry, which
-    enforces the bar and records the score."""
+    """Contributors screened in this round, staked on-chain, but not yet admitted."""
     _require_round(round_id)
     waiting = []
     for rec in contributors_at_or_above(0.0):
+        if rec.earned_in_round != round_id:
+            continue
         if rec.admission_score is None or rec.admission_trace_root is None:
             continue
         digest = dataset_hash(canonical_dataset_bytes(rec.dataset[0].tolist(), rec.dataset[1].tolist()))
         try:
+            if not chain.is_registered(round_id, rec.address, digest):
+                continue
             if chain.is_admitted(round_id, rec.address, digest):
                 continue
         except chain.ChainUnavailable as e:

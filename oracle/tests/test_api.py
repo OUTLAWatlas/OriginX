@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from web3 import Web3
 from xgboost import XGBClassifier
 
+import chain
 import store
 from main import app
 from merkle.eval_trace_tree import tuple_hash
@@ -354,3 +355,34 @@ def test_screening_needs_an_address_and_is_rate_limited(monkeypatch):
     client.post(f"/oracle/rounds/{round_id}/screen", json=body)
     resp = client.post(f"/oracle/rounds/{round_id}/screen", json=body)
     assert resp.status_code == 429
+
+
+def test_pending_admissions_only_returns_registered_current_round_contributors(monkeypatch):
+    previous_round = client.post(
+        "/oracle/commit-model", json={"trees": [{"nodeid": 0, "leaf": 1.0}], "max_depth": 6}
+    ).json()["round_id"]
+    round_id = client.post(
+        "/oracle/commit-model", json={"trees": [{"nodeid": 0, "leaf": 1.0}], "max_depth": 6}
+    ).json()["round_id"]
+
+    prior = CONTRIBUTORS[0]
+    unstaked = CONTRIBUTORS[1]
+    pending = CONTRIBUTORS[2]
+    already_admitted = CONTRIBUTORS[3]
+    dataset = (np.array([[0.0, 1.0], [1.0, 0.0]]), np.array([0, 1]))
+    trace_root = bytes.fromhex("11" * 32)
+
+    store.lock_contributor_score(prior, 9.0, dataset, previous_round, 900_000, trace_root)
+    store.lock_contributor_score(unstaked, 9.0, dataset, round_id, 900_000, trace_root)
+    store.lock_contributor_score(pending, 9.0, dataset, round_id, 900_000, trace_root)
+    store.lock_contributor_score(already_admitted, 9.0, dataset, round_id, 900_000, trace_root)
+
+    registered = {pending, already_admitted}
+    admitted = {already_admitted}
+    monkeypatch.setattr(chain, "is_registered", lambda _round, address, _digest: address in registered)
+    monkeypatch.setattr(chain, "is_admitted", lambda _round, address, _digest: address in admitted)
+
+    response = client.get(f"/oracle/rounds/{round_id}/pending-admissions")
+
+    assert response.status_code == 200
+    assert [entry["address"] for entry in response.json()["pending"]] == [pending]
