@@ -97,20 +97,21 @@ DEPLOYER_KEY=0x<a fresh key, not one of Hardhat's> \
   npx hardhat run scripts/deploy.js --network baseSepolia
 ```
 
-**Portal → Cloudflare Pages.** Connect the repository and set:
+**Portal → Cloudflare Workers (static assets).** Connect the repository to
+Workers Builds and set:
 
 | setting | value |
 |---|---|
 | root directory | `frontend` |
-| build command | `npx vite build` |
-| output directory | `dist` |
+| build command | `npm run build` |
+| deploy command | `npx wrangler deploy` |
 
-`public/_redirects` hands every unmatched path to the SPA, so a reloaded deep
-link resolves instead of 404ing, and `public/_headers` sets framing and cache
-rules. Node version comes from `.node-version`. Add `VITE_RPC_URL` and
-`VITE_ORACLE_URL` as build-time environment variables in the Pages dashboard.
-The portal is static and entirely client-rendered — there is no server
-function, so this stays inside the free plan.
+`frontend/wrangler.jsonc` publishes `dist` and enables SPA fallback, so a
+reloaded deep link resolves instead of 404ing. `public/_headers` sets framing
+and cache rules. Node version comes from `.node-version`. Add `VITE_RPC_URL`
+and `VITE_ORACLE_URL` as build-time environment variables in the Worker
+settings. The portal is static and entirely client-rendered — there is no
+server function, so this stays inside the free plan.
 
 **Oracle → your own machine.** It is 193 MB resident at import (265 MB once
 `shap` loads), which fits a 512 MB free tier such as Render's, but free tiers
