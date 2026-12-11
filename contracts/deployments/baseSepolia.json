@@ -1,0 +1,10 @@
+{
+  "chainId": 84532,
+  "operator": "0x4E4d7efbfB2bcb5E6c3AaFa97cdcF652Ab479D8b",
+  "ModelRegistry": "0x9f3D08Dfe2273be9fc16e7AB56a2d51D31B0dCe9",
+  "DisputeGame": "0x20dA78a39504F562dB34888c8E7162871eAe77DB",
+  "ContributorRegistry": "0x1C9Ba57C3b8149050817Efc64953Aa21Dc6a070e",
+  "RewardToken": "0xdFf304c0a32cEc1f1aDe6727C1E5C50E2B305D2C",
+  "MerkleDistributor": "0x4703813728818d9610294D88C482307e26Cf87A4",
+  "ModelMarketplace": "0x5B5b89BA289033294073D706D55fe5e194c604B4"
+}
