@@ -1,152 +1,160 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
-const { orderedPair, merkleRoot, merkleProof } = require("./helpers/merkle");
+const { MIN_BOND, buildRound, player, sumRoot, sumProof, auc } = require("./helpers/dispute");
 
-// A leaf-only "tree": 8 bytes, sentinel-flagged, always returns fixedPointValue.
-// Stands in for a real XGBoost tree so this test doesn't depend on M2 (Shapley) yet.
-function encodeLeafOnlyTree(fixedPointValue) {
-  const buf = Buffer.alloc(8);
-  buf.writeInt32BE(fixedPointValue, 2);
-  buf[6] = 0xff;
-  return ethers.hexlify(buf);
+const CHALLENGER_WINS = 7n;
+const ORACLE_WINS = 8n;
+
+async function deploy(options) {
+  const [operator, challenger, stranger] = await ethers.getSigners();
+  const modelRegistry = await (await ethers.getContractFactory("ModelRegistry")).deploy(operator.address);
+  const disputeGame = await (
+    await ethers.getContractFactory("DisputeGame")
+  ).deploy(await modelRegistry.getAddress(), operator.address);
+
+  const round = buildRound(options);
+  await modelRegistry.commitValidationSet(1, round.validationHash);
+  const game = player(disputeGame, round, challenger, operator);
+  const state = async () => (await disputeGame.disputes(1)).state;
+  return { operator, challenger, stranger, modelRegistry, disputeGame, round, game, state };
 }
 
-const abiCoder = ethers.AbiCoder.defaultAbiCoder();
-
-const outputLeaf = (i, v) => ethers.keccak256(abiCoder.encode(["uint256", "int256"], [i, v]));
-
-describe("DisputeGame (synthetic fixture — no real Shapley yet, see M2)", function () {
-  const MIN_BOND = ethers.parseEther("0.01");
-
-  async function deploy() {
-    const [operator, challenger, stranger] = await ethers.getSigners();
-    const oracle = operator;
-
-    const modelRegistry = await (await ethers.getContractFactory("ModelRegistry")).deploy(operator.address);
-    const disputeGame = await (
-      await ethers.getContractFactory("DisputeGame")
-    ).deploy(await modelRegistry.getAddress(), operator.address);
-
-    // Two single-leaf synthetic trees standing in for a real 2-tree XGBoost ensemble.
-    // Model-tree leaves are keccak256(abi.encode(index, treeHash)) to match
-    // DisputeGame.submitTreeProof's treeLeaf construction.
-    const tree0 = encodeLeafOnlyTree(30000); // 3.0000
-    const tree1 = encodeLeafOnlyTree(20000); // 2.0000
-    const treeHashes = [ethers.keccak256(tree0), ethers.keccak256(tree1)];
-    const modelLeaves = treeHashes.map((h, i) => ethers.keccak256(abiCoder.encode(["uint256", "bytes32"], [i, h])));
-    const modelRoot = merkleRoot(modelLeaves);
-
-    await modelRegistry.connect(operator).commitModel(1, modelRoot, 2, 1);
-
-    const inputX = ethers.hexlify(Buffer.from([0, 0])); // unused by a leaf-only tree
-    const inputXHash = ethers.keccak256(inputX);
-
-    return { challenger, oracle, stranger, disputeGame, tree1, modelLeaves, inputX, inputXHash };
-  }
-
-  // `committed` is what the oracle says tree 1 returned (the truth is 20000).
-  async function runToTreeProof({ challenger, oracle, disputeGame, inputXHash }, committed = 20000n, l2Leaves) {
-    // Level 1: synthetic 4-step eval trace, converges to step 0 in two rounds.
-    const tupleHashes = [0, 1, 2, 3].map((i) => ethers.keccak256(ethers.toUtf8Bytes(`tuple-${i}`)));
-    const l1Leaves = tupleHashes.map((h, i) => ethers.keccak256(abiCoder.encode(["uint256", "bytes32"], [i, h])));
-    const evalRoot = merkleRoot(l1Leaves);
-
-    await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND }); // 0 = DisputeKind.PROVIDER
-    await disputeGame.connect(oracle).respondToDispute(1, { value: MIN_BOND });
-    await disputeGame.connect(challenger).bisectL1(1, 2, tupleHashes[2], merkleProof(l1Leaves, 2), true);
-    await disputeGame.connect(challenger).bisectL1(1, 1, tupleHashes[1], merkleProof(l1Leaves, 1), true);
-
-    // Level 2: 2-tree model, one bisection round isolates tree index 1.
-    l2Leaves ??= [outputLeaf(0, 30000n), outputLeaf(1, committed)];
-
-    await disputeGame.connect(oracle).commitL2(1, merkleRoot(l2Leaves, orderedPair), inputXHash);
-    await disputeGame.connect(challenger).bisectL2(1, 1, committed, merkleProof(l2Leaves, 1, orderedPair), false);
-    return merkleProof(l2Leaves, 1, orderedPair);
-  }
-
-  it("challenger wins when the oracle lies about the isolated tree's output", async function () {
-    const fx = await deploy();
-    const lieDelta = 99999n; // real leaf value is 20000
-    const outputProof = await runToTreeProof(fx, lieDelta);
-
-    const modelProof = merkleProof(fx.modelLeaves, 1);
-
-    await expect(
-      fx.disputeGame.connect(fx.oracle).submitTreeProof(1, fx.tree1, modelProof, fx.inputX, lieDelta, outputProof)
-    )
-      .to.emit(fx.disputeGame, "DisputeResolved")
-      .withArgs(1, fx.challenger.address, "oracle traversal contradicted on-chain");
-
-    expect((await fx.disputeGame.disputes(1)).state).to.equal(5n); // RESOLVED_CHALLENGER_WINS
+describe("DisputeGame", function () {
+  it("oracle wins when score, predictions and trees all check out", async function () {
+    const { round, game, state, disputeGame } = await deploy({ nTrees: 5 });
+    await game.toReveal();
+    await game.reveal();
+    await game.challengePoint(1);
+    const sums = round.trueSums[1];
+    await game.commitSums(sums);
+    await game.bisectSums(sums, 3);
+    await expect(game.prove(sums, 3, 1))
+      .to.emit(disputeGame, "DisputeResolved")
+      .withArgs(1, (await ethers.getSigners())[0].address, "oracle traversal verified correct");
+    expect(await state()).to.equal(ORACLE_WINS);
   });
 
-  it("oracle wins when the tree proof matches its claim", async function () {
-    const fx = await deploy();
-    const honestDelta = 20000n;
-    const outputProof = await runToTreeProof(fx, honestDelta);
+  it("challenger wins at the reveal when the score does not follow from the predictions", async function () {
+    const { challenger, game, state, disputeGame } = await deploy({ score: 900_000n });
+    await game.toReveal();
+    await expect(game.reveal())
+      .to.emit(disputeGame, "DisputeResolved")
+      .withArgs(1, challenger.address, "score does not follow from the predictions");
+    expect(await state()).to.equal(CHALLENGER_WINS);
+  });
 
-    const modelProof = merkleProof(fx.modelLeaves, 1);
+  // A prediction the model does not produce, with a score that matches it. The
+  // oracle's running sum must end at the false value, so one step in it is false.
+  for (const badTree of [0, 2, 4]) {
+    it(`challenger wins when a prediction is false (error hidden at tree ${badTree})`, async function () {
+      const { round, challenger, game, disputeGame } = await deploy({
+        nTrees: 5,
+        lieAbout: { point: 1, value: -999_999n },
+      });
+      await game.toReveal();
+      await game.reveal();
+      await game.challengePoint(1);
 
-    await expect(
-      fx.disputeGame.connect(fx.oracle).submitTreeProof(1, fx.tree1, modelProof, fx.inputX, honestDelta, outputProof)
-    )
-      .to.emit(fx.disputeGame, "DisputeResolved")
-      .withArgs(1, fx.oracle.address, "oracle traversal verified correct");
+      const truth = round.trueSums[1];
+      const shift = -999_999n - truth[4];
+      const lie = truth.map((s, i) => (i >= badTree ? s + shift : s));
+      await game.commitSums(lie);
+      await game.bisectSums(lie, badTree);
+      await expect(game.prove(lie, badTree, 1))
+        .to.emit(disputeGame, "DisputeResolved")
+        .withArgs(1, challenger.address, "oracle traversal contradicted on-chain");
+    });
+  }
 
-    expect((await fx.disputeGame.disputes(1)).state).to.equal(6n); // RESOLVED_ORACLE_WINS
+  it("handles a single-tree model without a second bisection", async function () {
+    const { round, game, state } = await deploy({ nTrees: 1 });
+    await game.toReveal();
+    await game.reveal();
+    await game.challengePoint(0);
+    await game.commitSums(round.trueSums[0]);
+    await game.prove(round.trueSums[0], 0, 0);
+    expect(await state()).to.equal(ORACLE_WINS);
+  });
+
+  it("computes AUC with ties counting half, floored", async function () {
+    expect(auc([1n, 1n, 0n], [1, 0, 0])).to.equal(750_000n);
   });
 
   describe("attacks", function () {
     it("lets nobody but the operator answer a dispute", async function () {
-      const { challenger, stranger, disputeGame } = await deploy();
-      await disputeGame.connect(challenger).initiateDispute(1, ethers.id("root"), 4, 1, { value: MIN_BOND });
-
+      const { challenger, stranger, disputeGame, game } = await deploy();
+      await game.open(1);
       for (const impostor of [challenger, stranger]) {
-        await expect(
-          disputeGame.connect(impostor).respondToDispute(1, { value: MIN_BOND })
-        ).to.be.revertedWith("DisputeGame: only the operator can respond");
+        await expect(disputeGame.connect(impostor).respondToDispute(1, { value: MIN_BOND })).to.be.revertedWith(
+          "DisputeGame: only the operator can respond"
+        );
       }
     });
 
-    it("does not let the challenger submit the terminal proof", async function () {
-      const fx = await deploy();
-      const outputProof = await runToTreeProof(fx);
-      await expect(
-        fx.disputeGame
-          .connect(fx.challenger)
-          .submitTreeProof(1, fx.tree1, merkleProof(fx.modelLeaves, 1), fx.inputX, 1n, outputProof)
-      ).to.be.revertedWith("DisputeGame: only oracle");
-    });
-
-    it("does not let a lying oracle claim the true value at the end", async function () {
-      const fx = await deploy();
-      const outputProof = await runToTreeProof(fx, 99999n);
-      await expect(
-        fx.disputeGame
-          .connect(fx.oracle)
-          .submitTreeProof(1, fx.tree1, merkleProof(fx.modelLeaves, 1), fx.inputX, 20000n, outputProof)
-      ).to.be.revertedWith("DisputeGame: invalid partial sum proof");
-    });
-
-    it("does not let the oracle commit both the lie and the truth for one tree", async function () {
-      const fx = await deploy();
-      // Truth hidden in tree 0's slot, lie in tree 1's own slot.
-      const leaves = [outputLeaf(1, 20000n), outputLeaf(1, 99999n)];
-      await runToTreeProof(fx, 99999n, leaves);
-      await expect(
-        fx.disputeGame
-          .connect(fx.oracle)
-          .submitTreeProof(1, fx.tree1, merkleProof(fx.modelLeaves, 1), fx.inputX, 20000n, [leaves[1]])
-      ).to.be.revertedWith("DisputeGame: invalid partial sum proof");
-    });
-
     it("does not let the oracle steer the bisection", async function () {
-      const { challenger, oracle, disputeGame } = await deploy();
-      await disputeGame.connect(challenger).initiateDispute(1, ethers.id("root"), 4, 0, { value: MIN_BOND });
-      await disputeGame.connect(oracle).respondToDispute(1, { value: MIN_BOND });
-      await expect(disputeGame.connect(oracle).bisectL1(1, 2, ethers.ZeroHash, [], true)).to.be.revertedWith(
+      const { operator, disputeGame, game } = await deploy();
+      await game.open();
+      await game.respond();
+      await expect(disputeGame.connect(operator).bisectL1(1, 2, ethers.ZeroHash, [], true)).to.be.revertedWith(
         "DisputeGame: only challenger"
       );
+    });
+
+    it("does not let the oracle reveal a different step than the one isolated", async function () {
+      const { round, game } = await deploy();
+      await game.toReveal();
+      await expect(game.reveal(round.steps[1])).to.be.revertedWith("DisputeGame: invalid trace proof");
+    });
+
+    it("does not let the oracle score against a different validation set", async function () {
+      const { round, game, disputeGame } = await deploy();
+      await game.toReveal();
+      const flipped = ethers.hexlify(ethers.getBytes(round.labels).map((b) => 1 - b));
+      await expect(
+        disputeGame.revealStep(1, round.steps[0], round.predictions, round.inputHashes, flipped, round.traceProof(0))
+      ).to.be.revertedWith("DisputeGame: wrong validation set");
+    });
+
+    it("does not let the oracle commit sums that miss its own prediction", async function () {
+      const { round, game, disputeGame } = await deploy({ lieAbout: { point: 1, value: -999_999n } });
+      await game.toReveal();
+      await game.reveal();
+      await game.challengePoint(1);
+      const truth = round.trueSums[1];
+      await expect(disputeGame.commitL2(1, sumRoot(truth), sumProof(truth, 1))).to.be.revertedWith(
+        "DisputeGame: invalid partial sum proof"
+      );
+    });
+
+    it("does not let the challenger submit the terminal proof", async function () {
+      const { round, challenger, game } = await deploy();
+      await game.toReveal();
+      await game.reveal();
+      await game.challengePoint(1);
+      const sums = round.trueSums[1];
+      await game.commitSums(sums);
+      await game.bisectSums(sums, 1);
+      await expect(game.prove(sums, 1, 1, challenger)).to.be.revertedWith("DisputeGame: only oracle");
+    });
+
+    it("does not let the oracle prove different sums from the ones it committed", async function () {
+      const { round, game } = await deploy();
+      await game.toReveal();
+      await game.reveal();
+      await game.challengePoint(1);
+      const sums = round.trueSums[1];
+      await game.commitSums(sums);
+      await game.bisectSums(sums, 1);
+      await expect(game.prove([sums[0] + 1n, sums[1]], 1, 1)).to.be.revertedWith(
+        "DisputeGame: invalid partial sum proof"
+      );
+    });
+
+    it("refuses a dispute on a round with no validation set", async function () {
+      const { challenger, disputeGame, round } = await deploy();
+      await expect(
+        disputeGame.connect(challenger).initiateDispute(2, round.traceRoot, 4, 0, { value: MIN_BOND })
+      ).to.be.revertedWith("DisputeGame: round has no validation set");
     });
   });
 });

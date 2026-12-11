@@ -5,13 +5,24 @@ import "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 import "./TreeTraversal.sol";
 import "./ModelRegistry.sol";
 
-/// @notice Two-level bisection dispute game: narrows a contested Shapley evaluation
-/// step (Level 1) down to a single contested XGBoost tree (Level 2), then verifies
-/// that one tree's traversal on-chain instead of re-executing the full computation.
+/// @notice Dispute game over one step of a TMC-Shapley evaluation trace. A step
+/// claims "the model trained on this coalition scores X on the validation set",
+/// and commits that model and its predictions alongside X. The chain checks the
+/// claim in three links:
+///   1. bisect the trace to one step (Level 1);
+///   2. recompute the step's AUC from its committed predictions;
+///   3. pick one prediction, bisect the model's running tree sum for it (Level 2),
+///      and replay the single contested tree.
+///
+/// What this cannot check: that the committed model really is what training on
+/// that coalition produces. That takes retraining, which is only possible
+/// off-chain.
 contract DisputeGame {
     enum GameState {
         AWAITING_L1,
         L1_BISECTING,
+        AWAITING_STEP_REVEAL,
+        AWAITING_POINT,
         AWAITING_L2_COMMIT,
         L2_BISECTING,
         AWAITING_TREE_PROOF,
@@ -45,6 +56,24 @@ contract DisputeGame {
         uint256 oracleBond;
         GameState state;
         DisputeKind kind;
+        uint256 totalSteps;
+        // From the isolated step, once the oracle reveals it.
+        bytes32 modelRoot;
+        uint256 nTrees;
+        bytes32 predictionsHash;
+        // The prediction the challenger picked.
+        int256 claimedPrediction;
+    }
+
+    /// @notice One evaluation step, exactly as hashed into the trace.
+    struct Step {
+        uint256 permutation;
+        uint256 position;
+        uint256 contributor;
+        uint256 score; // AUC x 1e6, floored
+        bytes32 modelRoot;
+        uint256 nTrees;
+        bytes32 predictionsHash; // keccak256(abi.encode(int256[])), one per validation point
     }
 
     ModelRegistry public immutable modelRegistry;
@@ -56,6 +85,9 @@ contract DisputeGame {
 
     uint256 public constant ROUND_DURATION = 2 days;
     uint256 public constant MIN_BOND = 0.01 ether;
+    uint256 public constant SCORE_SCALE = 1_000_000;
+    /// @notice Scoring is quadratic in the validation set size, so it is capped.
+    uint256 public constant MAX_POINTS = 256;
 
     address public immutable treasury;
     /// @notice Slashed remainder held for the treasury, withdrawable by it.
@@ -64,6 +96,8 @@ contract DisputeGame {
     event DisputeInitiated(uint256 indexed disputeId, address challenger, DisputeKind kind);
     event L1Bisected(uint256 indexed disputeId, uint256 lo, uint256 hi);
     event L1Converged(uint256 indexed disputeId, uint256 disputedStep);
+    event StepRevealed(uint256 indexed disputeId, uint256 score);
+    event PointChallenged(uint256 indexed disputeId, uint256 point);
     event L2Committed(uint256 indexed disputeId, bytes32 partialSumRoot);
     event L2Bisected(uint256 indexed disputeId, uint256 lo, uint256 hi);
     event L2Converged(uint256 indexed disputeId, uint256 isolatedTreeIdx);
@@ -84,9 +118,9 @@ contract DisputeGame {
     ) external payable returns (uint256 disputeId) {
         require(msg.value >= MIN_BOND, "DisputeGame: insufficient challenger bond");
         require(totalEvalSteps > 0, "DisputeGame: empty trace");
-        // Fail here rather than at commitL2, where an uncommitted model used to
-        // collapse the level-two interval to [0, 0) and strand the dispute.
-        require(modelRegistry.isCommitted(roundId), "DisputeGame: round has no committed model");
+        // Fail here rather than at the reveal, which would hand the challenger
+        // the game for something the oracle could not have answered.
+        require(modelRegistry.validationHash(roundId) != bytes32(0), "DisputeGame: round has no validation set");
 
         disputeId = ++disputeCount;
         Dispute storage d = disputes[disputeId];
@@ -94,6 +128,7 @@ contract DisputeGame {
         d.roundId = roundId;
         d.evalTraceMerkleRoot = evalTraceMerkleRoot;
         d.l1Hi = totalEvalSteps;
+        d.totalSteps = totalEvalSteps;
         d.deadline = block.timestamp + ROUND_DURATION;
         d.challengerBond = msg.value;
         d.state = GameState.AWAITING_L1;
@@ -141,6 +176,8 @@ contract DisputeGame {
         Dispute storage d = disputes[disputeId];
         if (d.state == GameState.AWAITING_L1) return d.oracle == address(0) ? address(1) : d.oracle;
         if (d.state == GameState.L1_BISECTING) return d.challenger;
+        if (d.state == GameState.AWAITING_STEP_REVEAL) return d.oracle;
+        if (d.state == GameState.AWAITING_POINT) return d.challenger;
         if (d.state == GameState.AWAITING_L2_COMMIT) return d.oracle;
         if (d.state == GameState.L2_BISECTING) return d.challenger;
         if (d.state == GameState.AWAITING_TREE_PROOF) return d.oracle;
@@ -217,7 +254,10 @@ contract DisputeGame {
         require(midpoint > d.l1Lo && midpoint < d.l1Hi, "DisputeGame: midpoint out of range");
 
         bytes32 leaf = keccak256(abi.encode(midpoint, tupleHashAtMid));
-        require(MerkleProof.verify(merkleProof, d.evalTraceMerkleRoot, leaf), "DisputeGame: invalid trace proof");
+        require(
+            _verifyAt(d.evalTraceMerkleRoot, d.totalSteps, midpoint, leaf, merkleProof),
+            "DisputeGame: invalid trace proof"
+        );
 
         if (challengerDisputesLeft) {
             d.l1Hi = midpoint;
@@ -227,34 +267,109 @@ contract DisputeGame {
         d.deadline = block.timestamp + ROUND_DURATION;
 
         if (d.l1Hi - d.l1Lo == 1) {
-            d.state = GameState.AWAITING_L2_COMMIT;
+            d.state = GameState.AWAITING_STEP_REVEAL;
             emit L1Converged(disputeId, d.l1Lo);
         } else {
             emit L1Bisected(disputeId, d.l1Lo, d.l1Hi);
         }
     }
 
-    function commitL2(uint256 disputeId, bytes32 partialSumMerkleRoot, bytes32 inputXHash) external {
+    /// @notice The oracle opens the isolated step, and the chain recomputes its
+    /// score from its predictions. A score that does not follow loses here.
+    function revealStep(
+        uint256 disputeId,
+        Step calldata step,
+        int256[] calldata predictions,
+        bytes32[] calldata inputHashes,
+        bytes calldata labels,
+        bytes32[] calldata traceProof
+    ) external {
+        Dispute storage d = disputes[disputeId];
+        require(d.state == GameState.AWAITING_STEP_REVEAL, "DisputeGame: wrong state");
+        require(msg.sender == d.oracle, "DisputeGame: only oracle");
+        require(block.timestamp <= d.deadline, "DisputeGame: round timed out");
+
+        bytes32 leaf = keccak256(abi.encode(d.l1Lo, keccak256(abi.encode(step))));
+        require(
+            _verifyAt(d.evalTraceMerkleRoot, d.totalSteps, d.l1Lo, leaf, traceProof),
+            "DisputeGame: invalid trace proof"
+        );
+        require(keccak256(abi.encode(predictions)) == step.predictionsHash, "DisputeGame: wrong predictions");
+        require(
+            keccak256(abi.encode(inputHashes, labels)) == modelRegistry.validationHash(d.roundId),
+            "DisputeGame: wrong validation set"
+        );
+        require(
+            predictions.length == labels.length && inputHashes.length == labels.length && labels.length <= MAX_POINTS,
+            "DisputeGame: bad validation set size"
+        );
+        require(step.nTrees > 0 && step.nTrees <= modelRegistry.MAX_TREES(), "DisputeGame: nTrees out of bounds");
+
+        emit StepRevealed(disputeId, step.score);
+
+        if (_auc(predictions, labels) != step.score) {
+            _resolve(disputeId, d, d.challenger, "score does not follow from the predictions");
+            return;
+        }
+
+        d.modelRoot = step.modelRoot;
+        d.nTrees = step.nTrees;
+        d.predictionsHash = step.predictionsHash;
+        d.state = GameState.AWAITING_POINT;
+        d.deadline = block.timestamp + ROUND_DURATION;
+    }
+
+    /// @notice The challenger names the prediction it believes the model does not
+    /// produce.
+    function challengePoint(
+        uint256 disputeId,
+        uint256 point,
+        int256[] calldata predictions,
+        bytes32[] calldata inputHashes,
+        bytes calldata labels
+    ) external {
+        Dispute storage d = disputes[disputeId];
+        require(d.state == GameState.AWAITING_POINT, "DisputeGame: wrong state");
+        require(msg.sender == d.challenger, "DisputeGame: only challenger");
+        require(block.timestamp <= d.deadline, "DisputeGame: round timed out");
+        require(keccak256(abi.encode(predictions)) == d.predictionsHash, "DisputeGame: wrong predictions");
+        require(
+            keccak256(abi.encode(inputHashes, labels)) == modelRegistry.validationHash(d.roundId),
+            "DisputeGame: wrong validation set"
+        );
+
+        d.claimedPrediction = predictions[point];
+        d.inputXHash = inputHashes[point];
+        d.state = GameState.AWAITING_L2_COMMIT;
+        d.deadline = block.timestamp + ROUND_DURATION;
+
+        emit PointChallenged(disputeId, point);
+    }
+
+    /// @notice The oracle commits the model's running sum after each tree for the
+    /// challenged input. The last one must be the prediction it claimed, so a
+    /// false prediction forces at least one false step in between.
+    function commitL2(uint256 disputeId, bytes32 partialSumMerkleRoot, bytes32[] calldata finalSumProof) external {
         Dispute storage d = disputes[disputeId];
         require(d.state == GameState.AWAITING_L2_COMMIT, "DisputeGame: wrong state");
         require(msg.sender == d.oracle, "DisputeGame: only oracle");
-
-        (, uint256 nTrees) = modelRegistry.requireModel(d.roundId);
-        require(nTrees > 1, "DisputeGame: a single-tree model cannot be bisected");
+        require(block.timestamp <= d.deadline, "DisputeGame: round timed out");
+        _requireSum(partialSumMerkleRoot, d.nTrees, d.nTrees - 1, d.claimedPrediction, finalSumProof);
 
         d.partialSumMerkleRoot = partialSumMerkleRoot;
-        d.l2Hi = nTrees;
-        d.inputXHash = inputXHash;
-        d.state = GameState.L2_BISECTING;
+        d.l2Hi = d.nTrees;
+        d.state = d.nTrees == 1 ? GameState.AWAITING_TREE_PROOF : GameState.L2_BISECTING;
         d.deadline = block.timestamp + ROUND_DURATION;
 
         emit L2Committed(disputeId, partialSumMerkleRoot);
     }
 
+    /// @dev The challenger proves the committed sum just before `midpoint`. If it
+    /// is already wrong the error is on the left, otherwise on the right.
     function bisectL2(
         uint256 disputeId,
         uint256 midpoint,
-        int256 partialSumAtMid,
+        int256 partialSumBeforeMid,
         bytes32[] calldata merkleProof,
         bool challengerDisputesLeft
     ) external {
@@ -264,8 +379,7 @@ contract DisputeGame {
         require(block.timestamp <= d.deadline, "DisputeGame: round timed out");
         require(midpoint > d.l2Lo && midpoint < d.l2Hi, "DisputeGame: midpoint out of range");
 
-        (, uint256 nTrees) = modelRegistry.requireModel(d.roundId);
-        _requireCommittedOutput(d.partialSumMerkleRoot, nTrees, midpoint, partialSumAtMid, merkleProof);
+        _requireSum(d.partialSumMerkleRoot, d.nTrees, midpoint - 1, partialSumBeforeMid, merkleProof);
 
         if (challengerDisputesLeft) {
             d.l2Hi = midpoint;
@@ -283,20 +397,21 @@ contract DisputeGame {
         }
     }
 
-    /// @dev Terminal step: replay exactly one tree on-chain and compare against what
-    /// the oracle committed for that tree in commitL2. This is the payoff of the
-    /// whole bisection: one tree traversal instead of the full ensemble.
+    /// @dev Terminal step: replay exactly one tree on-chain and compare it with
+    /// the jump in the oracle's committed running sum across that tree.
     ///
-    /// Oracle only, and only with the committed value: a free-form claim would let
-    /// the challenger submit garbage to win, or a lying oracle submit the truth.
-    /// An oracle that cannot prove its commitment loses by timeout.
+    /// Oracle only, and only with committed sums: free-form claims would let the
+    /// challenger submit garbage to win, or a lying oracle submit the truth. An
+    /// oracle that cannot prove its commitment loses by timeout.
     function submitTreeProof(
         uint256 disputeId,
         bytes calldata treeParams,
         bytes32[] calldata modelMerkleProof,
         bytes calldata inputX,
-        int256 claimedPartialSumDelta,
-        bytes32[] calldata outputMerkleProof
+        int256 sumBefore,
+        bytes32[] calldata sumBeforeProof,
+        int256 sumAfter,
+        bytes32[] calldata sumAfterProof
     ) external {
         Dispute storage d = disputes[disputeId];
         require(d.state == GameState.AWAITING_TREE_PROOF, "DisputeGame: wrong state");
@@ -304,49 +419,82 @@ contract DisputeGame {
         require(block.timestamp <= d.deadline, "DisputeGame: round timed out");
         require(keccak256(inputX) == d.inputXHash, "DisputeGame: input mismatch");
 
-        bytes32 treeHash = keccak256(treeParams);
-        bytes32 treeLeaf = keccak256(abi.encode(d.isolatedTreeIdx, treeHash));
-        (bytes32 modelRoot, uint256 nTrees) = modelRegistry.requireModel(d.roundId);
-        _requireCommittedOutput(
-            d.partialSumMerkleRoot, nTrees, d.isolatedTreeIdx, claimedPartialSumDelta, outputMerkleProof
-        );
+        uint256 tree = d.isolatedTreeIdx;
+        // Nothing precedes the first tree, so its running sum starts at zero.
+        if (tree == 0) {
+            require(sumBefore == 0, "DisputeGame: invalid partial sum proof");
+        } else {
+            _requireSum(d.partialSumMerkleRoot, d.nTrees, tree - 1, sumBefore, sumBeforeProof);
+        }
+        _requireSum(d.partialSumMerkleRoot, d.nTrees, tree, sumAfter, sumAfterProof);
+
+        bytes32 treeLeaf = keccak256(abi.encode(tree, keccak256(treeParams)));
         require(
-            MerkleProof.verify(modelMerkleProof, modelRoot, treeLeaf), "DisputeGame: tree not in committed model"
+            MerkleProof.verify(modelMerkleProof, d.modelRoot, treeLeaf), "DisputeGame: tree not in committed model"
         );
 
-        int256 actualDelta = int256(TreeTraversal.traverse(treeParams, inputX));
-
-        if (actualDelta == claimedPartialSumDelta) {
+        if (int256(TreeTraversal.traverse(treeParams, inputX)) == sumAfter - sumBefore) {
             _resolve(disputeId, d, d.oracle, "oracle traversal verified correct");
         } else {
             _resolve(disputeId, d, d.challenger, "oracle traversal contradicted on-chain");
         }
     }
 
-    /// @dev Position-bound Merkle check: the depth is fixed by the tree count and
-    /// left/right comes from the index bits, so each index has exactly one slot.
-    /// OpenZeppelin's sorted-pair verify would let one root hold two different
-    /// values for the same tree.
-    function _requireCommittedOutput(
-        bytes32 root,
-        uint256 nTrees,
-        uint256 index,
-        int256 value,
-        bytes32[] calldata proof
-    ) private pure {
-        uint256 depth = proof.length;
+    /// @dev AUC x SCORE_SCALE, floored; ties count half. Must match
+    /// oracle/shapley/verifiable.py exactly.
+    function _auc(int256[] calldata predictions, bytes calldata labels) private pure returns (uint256) {
+        uint256 n = labels.length;
+        int256[] memory positives = new int256[](n);
+        int256[] memory negatives = new int256[](n);
+        uint256 p;
+        uint256 q;
+        for (uint256 i = 0; i < n; i++) {
+            if (labels[i] == bytes1(uint8(1))) positives[p++] = predictions[i];
+            else negatives[q++] = predictions[i];
+        }
+        require(p > 0 && q > 0, "DisputeGame: validation set needs both classes");
+
+        uint256 halfWins;
+        for (uint256 i = 0; i < p; i++) {
+            int256 x = positives[i];
+            for (uint256 j = 0; j < q; j++) {
+                if (x > negatives[j]) halfWins += 2;
+                else if (x == negatives[j]) halfWins += 1;
+            }
+        }
+        return (halfWins * SCORE_SCALE) / (2 * p * q);
+    }
+
+    function _requireSum(bytes32 root, uint256 nTrees, uint256 index, int256 value, bytes32[] calldata proof)
+        private
+        pure
+    {
         require(
-            depth > 0 && depth <= 8 && (1 << depth) >= nTrees && (1 << (depth - 1)) < nTrees,
+            _verifyAt(root, nTrees, index, keccak256(abi.encode(index, value)), proof),
             "DisputeGame: invalid partial sum proof"
         );
+    }
 
-        bytes32 node = keccak256(abi.encode(index, value));
+    /// @dev Position-bound Merkle check: the depth is fixed by the leaf count and
+    /// left/right comes from the index bits, so each index has exactly one slot.
+    /// OpenZeppelin's sorted-pair verify would let one root hold two different
+    /// values for the same index, and the oracle could reveal whichever suits it.
+    function _verifyAt(bytes32 root, uint256 size, uint256 index, bytes32 leaf, bytes32[] calldata proof)
+        private
+        pure
+        returns (bool)
+    {
+        uint256 depth = proof.length;
+        if (index >= size || depth > 64 || (1 << depth) < size) return false;
+        if (depth > 0 && (1 << (depth - 1)) >= size) return false;
+
+        bytes32 node = leaf;
         for (uint256 i = 0; i < depth; i++) {
             node = (index >> i) & 1 == 0
                 ? keccak256(abi.encodePacked(node, proof[i]))
                 : keccak256(abi.encodePacked(proof[i], node));
         }
-        require(node == root, "DisputeGame: invalid partial sum proof");
+        return node == root;
     }
 
     function _resolve(uint256 disputeId, Dispute storage d, address winner, string memory reason) private {

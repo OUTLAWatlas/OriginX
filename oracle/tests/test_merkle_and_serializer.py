@@ -70,16 +70,13 @@ def test_model_tree_root_matches_manual_leaf_construction():
 
 
 def test_eval_trace_and_partial_sum_trees_are_provable():
-    hashes = [tuple_hash(0, i, i, 0.9, 0.85, 0.05) for i in range(4)]
+    hashes = [tuple_hash(0, i, i, 900_000, b"m" * 32, 2, b"p" * 32) for i in range(4)]
     root = build_eval_trace_tree(hashes)
     proof = eval_trace_proof(hashes, 2)
     leaf = step_leaf(2, hashes[2])
-    idx = 2
     computed = leaf
-    for sibling in proof:
-        lo, hi = (computed, sibling) if computed <= sibling else (sibling, computed)
-        computed = Web3.keccak(lo + hi)
-        idx //= 2
+    for level, sibling in enumerate(proof):
+        computed = Web3.keccak(sibling + computed if (2 >> level) & 1 else computed + sibling)
     assert computed == root
 
     values = [10_000, -5_000, 0, 2_500]

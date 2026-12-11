@@ -1,6 +1,7 @@
-"""Merkle tree over per-tree partial-sum values for the disputed validation point.
+"""Merkle tree over the model's running sum after each tree, for the disputed
+validation point.
 
-Must match DisputeGame._requireCommittedOutput exactly:
+Must match DisputeGame._requireSum exactly:
     leaf = keccak256(abi.encode(uint256 index, int256 partialSum))
 with ordered (not sorted) pair hashing, so each index has exactly one slot.
 """

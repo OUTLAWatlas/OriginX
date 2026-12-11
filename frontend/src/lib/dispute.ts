@@ -1,8 +1,8 @@
 import type { Contract } from "ethers";
 import { AbiCoder, concat, keccak256, parseEther } from "ethers";
 
-import { commitPartialSums, getTraceProof, getTreeParams } from "./api";
-import type { PartialSumCommitment } from "./api";
+import { getPointSums, getTraceProof, getTreeParams } from "./api";
+import type { PointSums } from "./api";
 
 export const MIN_BOND = parseEther("0.01");
 
@@ -10,6 +10,8 @@ export const MIN_BOND = parseEther("0.01");
 export const GAME_STATES = [
   "awaiting_response",
   "bisecting_trace",
+  "awaiting_reveal",
+  "awaiting_point",
   "awaiting_partial_sums",
   "bisecting_trees",
   "awaiting_tree_proof",
@@ -95,14 +97,28 @@ export async function bisectTrace(
   await (await game.bisectL1(d.id, mid, proof.tuple_hash, proof.merkle_proof, challengerDisputesLeft)).wait();
 }
 
+/** The oracle opens the isolated step; the chain recomputes its score. */
+export async function revealStep(game: Contract, roundId: number, d: DisputeState): Promise<number> {
+  const t = await getTraceProof(roundId, d.l1Lo);
+  await (
+    await game.revealStep(d.id, t.step, t.predictions, t.input_hashes, t.labels_hex, t.merkle_proof)
+  ).wait();
+  return t.step.score;
+}
+
+/** The challenger names the prediction it wants the model run on. */
+export async function challengePoint(game: Contract, roundId: number, d: DisputeState, point: number): Promise<void> {
+  const t = await getTraceProof(roundId, d.l1Lo);
+  await (await game.challengePoint(d.id, point, t.predictions, t.input_hashes, t.labels_hex)).wait();
+}
+
 /**
- * Merkle layers over the per-tree outputs, matching oracle/merkle/partial_sum_tree.py:
- * ordered pairs, last leaf repeated up to a power of two. Built here so the demo
- * can commit a false output and still prove it.
+ * Merkle layers over the running sums, matching oracle/merkle/partial_sum_tree.py:
+ * ordered pairs, last leaf repeated up to a power of two.
  */
-function outputLayers(outputs: number[]): string[][] {
+function sumLayers(sums: number[]): string[][] {
   const coder = AbiCoder.defaultAbiCoder();
-  let layer = outputs.map((v, i) => keccak256(coder.encode(["uint256", "int256"], [i, v])));
+  let layer = sums.map((v, i) => keccak256(coder.encode(["uint256", "int256"], [i, v])));
   while (layer.length & (layer.length - 1)) layer.push(layer[layer.length - 1]);
   const layers = [layer];
   while (layer.length > 1) {
@@ -113,71 +129,70 @@ function outputLayers(outputs: number[]): string[][] {
   return layers;
 }
 
-function outputProof(outputs: number[], index: number): string[] {
-  return outputLayers(outputs)
+function sumProof(sums: number[], index: number): string[] {
+  return sumLayers(sums)
     .slice(0, -1)
     .map((layer, depth) => layer[(index >> depth) ^ 1]);
 }
 
 /**
- * The oracle commits its per-tree outputs for the isolated evaluation step.
+ * The oracle commits its running sums for the challenged input.
  *
- * Returns the commitment because the terminal proof needs the exact same one:
- * the endpoint recomputes from the validation point it is given, so asking it
- * again later with a different point would commit to different outputs.
- *
- * `honest = false` falsifies the last tree's output, to show the chain catching
- * it. The lie has to happen here: the terminal proof only accepts what was
- * committed.
+ * `honest = false` falsifies the sum after the first tree, to show the chain
+ * catching it. The last sum must stay equal to the claimed prediction or the
+ * contract rejects the commitment outright.
  */
-export async function commitTreeOutputs(
+export async function commitSums(
   game: Contract,
   roundId: number,
-  disputeId: number,
-  validationPoint: number[],
+  d: DisputeState,
+  point: number,
   honest: boolean,
-): Promise<PartialSumCommitment> {
-  const real = await commitPartialSums(roundId, validationPoint);
-  const outputs = [...real.tree_outputs];
-  if (!honest) outputs[outputs.length - 1] += 999_999;
-  const root = outputLayers(outputs).at(-1)![0];
-  const committed = { ...real, tree_outputs: outputs, partial_sum_root: root };
-  await (await game.commitL2(disputeId, committed.partial_sum_root, committed.input_x_hash)).wait();
-  return committed;
+): Promise<PointSums> {
+  const real = await getPointSums(roundId, d.l1Lo, point);
+  const sums = [...real.partial_sums];
+  if (!honest && sums.length > 1) sums[0] += 999_999;
+  const root = sumLayers(sums).at(-1)![0];
+  await (await game.commitL2(d.id, root, sumProof(sums, sums.length - 1))).wait();
+  return { ...real, partial_sums: sums };
 }
 
 export async function bisectTrees(
   game: Contract,
-  committed: PartialSumCommitment,
+  committed: PointSums,
   d: DisputeState,
   challengerDisputesLeft: boolean,
 ): Promise<void> {
   const mid = Math.floor((d.l2Lo + d.l2Hi) / 2);
-  const { tree_outputs } = committed;
+  const sums = committed.partial_sums;
   await (
-    await game.bisectL2(d.id, mid, tree_outputs[mid], outputProof(tree_outputs, mid), challengerDisputesLeft)
+    await game.bisectL2(d.id, mid, sums[mid - 1], sumProof(sums, mid - 1), challengerDisputesLeft)
   ).wait();
 }
 
 /**
  * The terminal step: replay the one isolated tree on-chain and compare it with
- * the output the oracle committed for it.
+ * the jump in the committed sums across it.
  */
 export async function submitTreeProof(
   game: Contract,
   roundId: number,
   d: DisputeState,
-  committed: PartialSumCommitment,
+  committed: PointSums,
 ): Promise<void> {
-  const params = await getTreeParams(roundId, d.isolatedTreeIdx);
+  const tree = d.isolatedTreeIdx;
+  const sums = committed.partial_sums;
+  const params = await getTreeParams(roundId, d.l1Lo, tree);
   await (
     await game.submitTreeProof(
       d.id,
       params.tree_params_hex,
       params.model_merkle_proof,
       committed.input_x_hex,
-      committed.tree_outputs[d.isolatedTreeIdx],
-      outputProof(committed.tree_outputs, d.isolatedTreeIdx),
+      tree === 0 ? 0 : sums[tree - 1],
+      tree === 0 ? [] : sumProof(sums, tree - 1),
+      sums[tree],
+      sumProof(sums, tree),
     )
   ).wait();
 }

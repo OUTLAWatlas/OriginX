@@ -23,8 +23,8 @@ DEPLOYMENT = os.environ.get("ORACLE_DEPLOYMENT", "localhost")
 _CONTRACTS_DIR = Path(__file__).resolve().parents[1] / "contracts"
 
 # Dispute.state values, mirroring DisputeGame.GameState.
-RESOLVED_CHALLENGER_WINS = 5
-RESOLVED_ORACLE_WINS = 6
+RESOLVED_CHALLENGER_WINS = 7
+RESOLVED_ORACLE_WINS = 8
 
 # DisputeKind
 PROVIDER = 0
@@ -98,11 +98,15 @@ def won_disputes_against(eval_trace_root: bytes, kind: Optional[int] = None) -> 
     game = dispute_game()
     count = game.functions.disputeCount().call()
 
+    # Read fields by name: positional indices silently went stale when the
+    # struct gained a field, and this check stopped matching anything.
+    getter = next(f for f in game.abi if f.get("name") == "disputes")
+    names = [o["name"] for o in getter["outputs"]]
+
     won = []
     for dispute_id in range(1, count + 1):
-        d = game.functions.disputes(dispute_id).call()
-        # Field order mirrors DisputeGame.Dispute.
-        root, state, dispute_kind = d[2], d[13], d[14]
+        d = dict(zip(names, game.functions.disputes(dispute_id).call()))
+        root, state, dispute_kind = d["evalTraceMerkleRoot"], d["state"], d["kind"]
         if root != eval_trace_root:
             continue
         if state != RESOLVED_CHALLENGER_WINS:

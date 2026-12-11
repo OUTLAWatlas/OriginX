@@ -42,6 +42,25 @@
     "type": "event"
   },
   {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "roundId",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes32",
+        "name": "validationHash",
+        "type": "bytes32"
+      }
+    ],
+    "name": "ValidationSetCommitted",
+    "type": "event"
+  },
+  {
     "inputs": [],
     "name": "MAX_DEPTH",
     "outputs": [
@@ -91,6 +110,24 @@
       }
     ],
     "name": "commitModel",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "roundId",
+        "type": "uint256"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "hash",
+        "type": "bytes32"
+      }
+    ],
+    "name": "commitValidationSet",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -180,6 +217,25 @@
         "internalType": "uint256",
         "name": "nTrees",
         "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "name": "validationHash",
+    "outputs": [
+      {
+        "internalType": "bytes32",
+        "name": "",
+        "type": "bytes32"
       }
     ],
     "stateMutability": "view",

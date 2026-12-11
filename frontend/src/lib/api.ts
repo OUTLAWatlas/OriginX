@@ -25,6 +25,7 @@ export interface RoundStatus {
   contributor_addresses: string[] | null;
   eval_trace_root: string | null;
   n_steps: number | null;
+  validation_hash: string | null;
   reward_distribution_posted: boolean;
   share_bps: Record<string, number> | null;
   shares_locked: boolean;
@@ -32,17 +33,28 @@ export interface RoundStatus {
 
 export interface TraceProof {
   step_index: number;
-  tuple: Record<string, number>;
+  /** Field names match DisputeGame.Step, so it can be passed straight through. */
+  step: {
+    permutation: number;
+    position: number;
+    contributor: number;
+    score: number;
+    modelRoot: string;
+    nTrees: number;
+    predictionsHash: string;
+  };
   tuple_hash: string;
   merkle_proof: string[];
   root: string;
+  predictions: number[];
+  input_hashes: string[];
+  labels_hex: string;
 }
 
-export interface PartialSumCommitment {
-  partial_sum_root: string;
-  tree_outputs: number[];
+export interface PointSums {
   input_x_hex: string;
-  input_x_hash: string;
+  /** The model's running total after each tree. */
+  partial_sums: number[];
 }
 
 export interface TreeParams {
@@ -138,13 +150,10 @@ export function getTraceProof(roundId: number, stepIndex: number): Promise<Trace
   return request(`/dispute/rounds/${roundId}/trace-proof/${stepIndex}`);
 }
 
-export function commitPartialSums(roundId: number, validationPoint: number[]): Promise<PartialSumCommitment> {
-  return request(`/dispute/rounds/${roundId}/commit-partial-sums`, {
-    method: "POST",
-    body: JSON.stringify({ validation_point: validationPoint }),
-  });
+export function getPointSums(roundId: number, step: number, point: number): Promise<PointSums> {
+  return request(`/dispute/rounds/${roundId}/steps/${step}/points/${point}`);
 }
 
-export function getTreeParams(roundId: number, treeIndex: number): Promise<TreeParams> {
-  return request(`/dispute/rounds/${roundId}/tree-params/${treeIndex}`);
+export function getTreeParams(roundId: number, step: number, treeIndex: number): Promise<TreeParams> {
+  return request(`/dispute/rounds/${roundId}/steps/${step}/trees/${treeIndex}`);
 }

@@ -41,9 +41,8 @@ class Round:
     tuple_hashes: Optional[List[bytes]] = None
     tuples: Optional[List[dict]] = None
     eval_trace_root: Optional[bytes] = None
-    partial_sum_root: Optional[bytes] = None
-    tree_outputs_fixed: Optional[List[int]] = None
-    input_x: Optional[bytes] = None
+    validation: Optional[Any] = None  # shapley.verifiable.ValidationSet
+    step_records: Optional[List[Any]] = None  # CoalitionRecord per trace step
     fitted_model: Optional[Any] = None  # the full XGBClassifier, for SHAP reports
     validation_X: Optional[Any] = None
     contributor_addresses: Optional[List[str]] = None

@@ -1,9 +1,8 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
-const { merkleRoot, merkleProof } = require("./helpers/merkle");
+const { buildRound, player } = require("./helpers/dispute");
 
-const abiCoder = ethers.AbiCoder.defaultAbiCoder();
 const MIN_BOND = ethers.parseEther("0.01");
 const ROUND_DURATION = 2 * 24 * 3600;
 
@@ -19,17 +18,13 @@ describe("DisputeGame timeouts and treasury", function () {
       await ethers.getContractFactory("DisputeGame")
     ).deploy(await modelRegistry.getAddress(), treasury.address);
 
-    // initiateDispute requires the round's model to be committed, so that an
-    // uncommitted round fails up front instead of stranding a dispute later.
-    await modelRegistry
-      .connect(operator)
-      .commitModel(1, ethers.keccak256(ethers.toUtf8Bytes("model")), 2, 1);
+    // initiateDispute requires the round's validation set to be committed, so
+    // that a round without one fails up front instead of stranding a dispute.
+    const round = buildRound();
+    await modelRegistry.connect(operator).commitValidationSet(1, round.validationHash);
+    const game = player(disputeGame, round, challenger, oracle);
 
-    const tupleHashes = [0, 1, 2, 3].map((i) => ethers.keccak256(ethers.toUtf8Bytes(`tuple-${i}`)));
-    const l1Leaves = tupleHashes.map((h, i) => ethers.keccak256(abiCoder.encode(["uint256", "bytes32"], [i, h])));
-    const evalRoot = merkleRoot(l1Leaves);
-
-    return { operator, challenger, oracle, treasury, modelRegistry, disputeGame, tupleHashes, l1Leaves, evalRoot };
+    return { operator, challenger, oracle, treasury, modelRegistry, disputeGame, game, evalRoot: round.traceRoot };
   }
 
   it("refunds the challenger when the oracle never responds", async function () {
@@ -46,7 +41,7 @@ describe("DisputeGame timeouts and treasury", function () {
       .withArgs(1, challenger.address, "oracle never responded");
 
     expect(await ethers.provider.getBalance(challenger.address)).to.equal(before + MIN_BOND);
-    expect((await disputeGame.disputes(1)).state).to.equal(5n); // CHALLENGER_WINS
+    expect((await disputeGame.disputes(1)).state).to.equal(7n); // CHALLENGER_WINS
     // Nothing to slash: the oracle never bonded.
     expect(await disputeGame.treasuryBalance()).to.equal(0n);
   });
@@ -72,13 +67,10 @@ describe("DisputeGame timeouts and treasury", function () {
   });
 
   it("gives the game to the challenger when the oracle abandons after converging", async function () {
-    const { challenger, oracle, disputeGame, tupleHashes, l1Leaves, evalRoot } = await deploy();
-    await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND });
-    await disputeGame.connect(oracle).respondToDispute(1, { value: MIN_BOND });
-    await disputeGame.connect(challenger).bisectL1(1, 2, tupleHashes[2], merkleProof(l1Leaves, 2), true);
-    await disputeGame.connect(challenger).bisectL1(1, 1, tupleHashes[1], merkleProof(l1Leaves, 1), true);
+    const { challenger, oracle, disputeGame, game } = await deploy();
+    await game.toReveal();
 
-    // AWAITING_L2_COMMIT waits on the oracle, which stops answering.
+    // AWAITING_STEP_REVEAL waits on the oracle, which stops answering.
     expect(await disputeGame.awaitedParty(1)).to.equal(oracle.address);
 
     await time.increase(ROUND_DURATION + 1);

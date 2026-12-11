@@ -23,6 +23,14 @@ async function main() {
   const [operator] = await ethers.getSigners();
   const registry = await ethers.getContractAt("ModelRegistry", addresses.ModelRegistry, operator);
 
+  // Disputes are scored against this, so without it none can open.
+  if (!round.validation_hash) {
+    console.warn("the oracle has no validation set for this round yet; not committed");
+  } else if (BigInt(await registry.validationHash(ROUND_ID)) === 0n) {
+    await (await registry.commitValidationSet(ROUND_ID, round.validation_hash)).wait();
+    console.log(`committed round ${ROUND_ID}'s validation set`);
+  }
+
   if (await registry.isCommitted(ROUND_ID)) {
     const existing = await registry.models(ROUND_ID);
     if (existing.merkleRoot.toLowerCase() === round.model_root.toLowerCase()) {

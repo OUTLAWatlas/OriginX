@@ -177,6 +177,44 @@
     "inputs": [
       {
         "indexed": true,
+        "internalType": "uint256",
+        "name": "disputeId",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "point",
+        "type": "uint256"
+      }
+    ],
+    "name": "PointChallenged",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "disputeId",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "score",
+        "type": "uint256"
+      }
+    ],
+    "name": "StepRevealed",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
         "internalType": "address",
         "name": "to",
         "type": "address"
@@ -190,6 +228,19 @@
     ],
     "name": "TreasuryWithdrawn",
     "type": "event"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_POINTS",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
   },
   {
     "inputs": [],
@@ -207,6 +258,19 @@
   {
     "inputs": [],
     "name": "ROUND_DURATION",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "SCORE_SCALE",
     "outputs": [
       {
         "internalType": "uint256",
@@ -283,7 +347,7 @@
       },
       {
         "internalType": "int256",
-        "name": "partialSumAtMid",
+        "name": "partialSumBeforeMid",
         "type": "int256"
       },
       {
@@ -310,14 +374,47 @@
         "type": "uint256"
       },
       {
+        "internalType": "uint256",
+        "name": "point",
+        "type": "uint256"
+      },
+      {
+        "internalType": "int256[]",
+        "name": "predictions",
+        "type": "int256[]"
+      },
+      {
+        "internalType": "bytes32[]",
+        "name": "inputHashes",
+        "type": "bytes32[]"
+      },
+      {
+        "internalType": "bytes",
+        "name": "labels",
+        "type": "bytes"
+      }
+    ],
+    "name": "challengePoint",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "disputeId",
+        "type": "uint256"
+      },
+      {
         "internalType": "bytes32",
         "name": "partialSumMerkleRoot",
         "type": "bytes32"
       },
       {
-        "internalType": "bytes32",
-        "name": "inputXHash",
-        "type": "bytes32"
+        "internalType": "bytes32[]",
+        "name": "finalSumProof",
+        "type": "bytes32[]"
       }
     ],
     "name": "commitL2",
@@ -490,6 +587,31 @@
         "internalType": "enum DisputeGame.DisputeKind",
         "name": "kind",
         "type": "uint8"
+      },
+      {
+        "internalType": "uint256",
+        "name": "totalSteps",
+        "type": "uint256"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "modelRoot",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "uint256",
+        "name": "nTrees",
+        "type": "uint256"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "predictionsHash",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "int256",
+        "name": "claimedPrediction",
+        "type": "int256"
       }
     ],
     "stateMutability": "view",
@@ -600,6 +722,81 @@
         "type": "uint256"
       },
       {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "permutation",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "position",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "contributor",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "score",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "modelRoot",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "uint256",
+            "name": "nTrees",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "predictionsHash",
+            "type": "bytes32"
+          }
+        ],
+        "internalType": "struct DisputeGame.Step",
+        "name": "step",
+        "type": "tuple"
+      },
+      {
+        "internalType": "int256[]",
+        "name": "predictions",
+        "type": "int256[]"
+      },
+      {
+        "internalType": "bytes32[]",
+        "name": "inputHashes",
+        "type": "bytes32[]"
+      },
+      {
+        "internalType": "bytes",
+        "name": "labels",
+        "type": "bytes"
+      },
+      {
+        "internalType": "bytes32[]",
+        "name": "traceProof",
+        "type": "bytes32[]"
+      }
+    ],
+    "name": "revealStep",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "disputeId",
+        "type": "uint256"
+      },
+      {
         "internalType": "bytes",
         "name": "treeParams",
         "type": "bytes"
@@ -616,12 +813,22 @@
       },
       {
         "internalType": "int256",
-        "name": "claimedPartialSumDelta",
+        "name": "sumBefore",
         "type": "int256"
       },
       {
         "internalType": "bytes32[]",
-        "name": "outputMerkleProof",
+        "name": "sumBeforeProof",
+        "type": "bytes32[]"
+      },
+      {
+        "internalType": "int256",
+        "name": "sumAfter",
+        "type": "int256"
+      },
+      {
+        "internalType": "bytes32[]",
+        "name": "sumAfterProof",
         "type": "bytes32[]"
       }
     ],

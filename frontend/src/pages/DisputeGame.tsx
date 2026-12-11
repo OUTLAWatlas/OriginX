@@ -3,20 +3,22 @@ import { Contract, JsonRpcProvider, Wallet } from "ethers";
 
 import { CopyField } from "../components/CopyField";
 import { Stamp } from "../components/Stamp";
-import { getRoundStatus, type PartialSumCommitment, type RoundStatus } from "../lib/api";
+import { getRoundStatus, type PointSums, type RoundStatus } from "../lib/api";
 import { ADDRESSES } from "../lib/contracts";
 import modelRegistryAbi from "../contracts/ModelRegistry.abi.json";
 import disputeGameAbi from "../contracts/DisputeGame.abi.json";
 import {
   bisectTrace,
   bisectTrees,
-  commitTreeOutputs,
+  challengePoint,
+  commitSums,
   fetchDispute,
   initiateDispute,
   isResolved,
   latestDisputeId,
   PROVIDER_DISPUTE,
   respondToDispute,
+  revealStep,
   submitTreeProof,
   type DisputeState,
 } from "../lib/dispute";
@@ -29,10 +31,8 @@ const CHALLENGER_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f460
 // Account #0, the deployment's operator: the only address allowed to answer.
 const ORACLE_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 
-// Any point works for the demo: the dispute is about whether the oracle's
-// claimed traversal of one tree matches what the chain computes, not about
-// which point was chosen.
-const VALIDATION_POINT = [0.5, -0.25];
+// Which validation point the demo challenger picks. Any one works.
+const POINT = 0;
 
 interface Phase {
   key: string;
@@ -44,7 +44,9 @@ const PHASES: Phase[] = [
     { key: "open", label: "Dispute opened", detail: "Challenger posts a bond against the round's evaluation trace." },
     { key: "respond", label: "Oracle responds", detail: "Oracle matches the bond. Letting the deadline pass forfeits the game." },
     { key: "l1", label: "Level 1: bisect the trace", detail: "Halve the contested interval until one evaluation step is isolated." },
-    { key: "l2commit", label: "Oracle commits per-tree outputs", detail: "For the isolated step, the oracle commits what each tree returned." },
+    { key: "reveal", label: "Check the score", detail: "Oracle reveals that step's predictions; the chain recomputes its score from them." },
+    { key: "point", label: "Pick a prediction", detail: "Challenger names a validation point whose prediction it doubts." },
+    { key: "l2commit", label: "Oracle commits running totals", detail: "What that step's model totals after each tree, ending at the claimed prediction." },
     { key: "l2", label: "Level 2: bisect the trees", detail: "Halve again until exactly one tree is in dispute." },
     { key: "terminal", label: "Replay one tree on-chain", detail: "The chain executes that single traversal and compares." },
 ];
@@ -56,26 +58,30 @@ function phaseIndex(d: DisputeState | null): number {
       return 0;
     case "bisecting_trace":
       return 2;
-    case "awaiting_partial_sums":
+    case "awaiting_reveal":
       return 3;
-    case "bisecting_trees":
+    case "awaiting_point":
       return 4;
-    case "awaiting_tree_proof":
+    case "awaiting_partial_sums":
       return 5;
-    default:
+    case "bisecting_trees":
       return 6;
+    case "awaiting_tree_proof":
+      return 7;
+    default:
+      return 8;
   }
 }
 
 export function DisputeGamePage({ roundId }: { roundId: number }) {
   const [round, setRound] = useState<RoundStatus | null>(null);
   const [dispute, setDispute] = useState<DisputeState | null>(null);
-  const [commitment, setCommitment] = useState<PartialSumCommitment | null>(null);
+  const [commitment, setCommitment] = useState<PointSums | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [log, setLog] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
-  const [modelOnChain, setModelOnChain] = useState<{ locked: boolean; nTrees: number; root: string } | null>(null);
+  const [validationOnChain, setValidationOnChain] = useState(false);
 
   const games = useCallback(() => {
     const provider = new JsonRpcProvider(DEV_RPC_URL, undefined, { cacheTimeout: -1 });
@@ -93,13 +99,10 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
       const id = await latestDisputeId(asChallenger);
       setDispute(id > 0 ? await fetchDispute(asChallenger, id) : null);
 
-      // DisputeGame reads nTrees from ModelRegistry, so without an on-chain
-      // model commitment the level-two interval collapses to [0, 0) and the
-      // dispute cannot finish. Better to say so up front than to let someone
-      // bisect their way into a dead end.
+      // A dispute is scored against the validation set committed on-chain, so
+      // without one it cannot even be opened. Better to say so up front.
       const registry = new Contract(ADDRESSES.ModelRegistry, modelRegistryAbi, asChallenger.runner);
-      const m = await registry.models(roundId);
-      setModelOnChain({ locked: m.committed, nTrees: Number(m.nTrees), root: m.merkleRoot });
+      setValidationOnChain(BigInt(await registry.validationHash(roundId)) !== 0n);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not read dispute state");
     } finally {
@@ -137,7 +140,6 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
     );
   }
 
-  const modelReady = modelOnChain?.locked && modelOnChain.nTrees > 0;
   const phases = PHASES;
   const current = phaseIndex(dispute);
   const resolved = dispute && isResolved(dispute.state);
@@ -163,13 +165,11 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
         </div>
       )}
 
-      {!modelReady && (
+      {!validationOnChain && (
         <div className="border border-tag-ink/30 bg-tag-soft/50 px-4 py-3">
-          <p className="text-sm font-medium text-tag-ink">This round&rsquo;s model is not committed on-chain</p>
+          <p className="text-sm font-medium text-tag-ink">This round&rsquo;s validation set is not committed on-chain</p>
           <p className="mt-1 text-xs leading-relaxed text-ink-soft">
-            The dispute game reads the tree count from ModelRegistry, and it currently reads{" "}
-            <span className="tabular">{modelOnChain?.nTrees ?? 0}</span>. A dispute opened now would bisect the
-            trace correctly and then stall, because there would be no trees to bisect. Run{" "}
+            A disputed score is recomputed against it, so no dispute can open without it. Run{" "}
             <span className="tabular">ROUND_ID={roundId} npx hardhat run scripts/commit-model.js</span> first.
           </p>
         </div>
@@ -180,7 +180,6 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
         <div className="mt-3">
           <CopyField label="Evaluation trace root" value={round.eval_trace_root} />
           <CopyField label="Trace steps" value={String(round.n_steps)} />
-          <CopyField label="Trees in the model" value={String(round.n_trees)} />
         </div>
       </section>
 
@@ -271,6 +270,32 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
             >
               {busy ? "Working…" : `Bisect trace [${dispute.l1Lo}, ${dispute.l1Hi})`}
             </button>
+          ) : dispute.state === "awaiting_reveal" ? (
+            <button
+              disabled={busy !== null}
+              onClick={() =>
+                step("revealing", async () => {
+                  const score = await revealStep(games().asOracle, roundId, dispute);
+                  return `Oracle revealed step ${dispute.l1Lo}: score ${(score / 1e6).toFixed(4)}.`;
+                })
+              }
+              className="border border-ink px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-ground disabled:opacity-50"
+            >
+              {busy ? "Working…" : "Reveal the step"}
+            </button>
+          ) : dispute.state === "awaiting_point" ? (
+            <button
+              disabled={busy !== null}
+              onClick={() =>
+                step("challenging", async () => {
+                  await challengePoint(games().asChallenger, roundId, dispute, POINT);
+                  return `The score matched. Challenger now disputes the prediction for point ${POINT}.`;
+                })
+              }
+              className="border border-ink px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-ground disabled:opacity-50"
+            >
+              {busy ? "Working…" : "Challenge a prediction"}
+            </button>
           ) : dispute.state === "awaiting_partial_sums" ? (
             <>
               {[true, false].map((honest) => (
@@ -279,9 +304,9 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
                   disabled={busy !== null}
                   onClick={() =>
                     step("committing", async () => {
-                      const c = await commitTreeOutputs(games().asOracle, roundId, dispute.id, VALIDATION_POINT, honest);
+                      const c = await commitSums(games().asOracle, roundId, dispute, POINT, honest);
                       setCommitment(c);
-                      return `Oracle committed ${c.tree_outputs.length} per-tree outputs${honest ? "" : ", one of them FALSE"}.`;
+                      return `Oracle committed ${c.partial_sums.length} running totals${honest ? "" : ", one of them FALSE"}.`;
                     })
                   }
                   className={
@@ -290,7 +315,7 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
                       : "border border-tag bg-tag px-4 py-2 text-sm font-medium text-ground transition-opacity hover:opacity-90 disabled:opacity-50"
                   }
                 >
-                  {busy ? "Working…" : honest ? "Commit honest outputs" : "Commit a lie instead"}
+                  {busy ? "Working…" : honest ? "Commit honest totals" : "Commit a lie instead"}
                 </button>
               ))}
             </>
@@ -300,8 +325,8 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
               onClick={() =>
                 step("bisecting", async () => {
                   const mid = Math.floor((dispute.l2Lo + dispute.l2Hi) / 2);
-                  await bisectTrees(games().asChallenger, commitment!, dispute, false);
-                  return `Level 2: contested the right half at tree ${mid}.`;
+                  await bisectTrees(games().asChallenger, commitment!, dispute, true);
+                  return `Level 2: contested the left half at tree ${mid}.`;
                 })
               }
               className="border border-ink px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-ground disabled:opacity-50"
@@ -314,7 +339,7 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
               onClick={() =>
                 step("proving", async () => {
                   await submitTreeProof(games().asOracle, roundId, dispute, commitment!);
-                  return `Oracle proved its committed output for tree ${dispute.isolatedTreeIdx}.`;
+                  return `Oracle proved its committed totals for tree ${dispute.isolatedTreeIdx}.`;
                 })
               }
               className="border border-ink px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-ground disabled:opacity-50"
@@ -359,10 +384,10 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
             <p className="text-sm font-medium text-ink">
               {dispute.state === "challenger_wins"
                 ? "Challenger wins: the chain contradicted the oracle."
-                : "Oracle wins: the traversal replayed exactly as claimed."}
+                : "Oracle wins: what it committed checked out."}
             </p>
             <p className="mt-0.5 text-xs text-ink-soft">
-              Resolved by replaying one tree, not by re-running the computation.
+              Resolved on-chain without retraining anything. Retraining is the one check left to do off-chain.
             </p>
           </div>
         </section>

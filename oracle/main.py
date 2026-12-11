@@ -19,7 +19,6 @@ from xgboost import XGBClassifier
 from ipfs.client import IPFSClient
 from ipfs.dataset import canonical_dataset_bytes, dataset_hash
 from merkle.eval_trace_tree import build_eval_trace_tree, eval_trace_proof, tuple_hash
-from merkle.partial_sum_tree import build_partial_sum_tree, partial_sum_proof as build_partial_sum_proof
 from merkle.reward_tree import build_reward_tree, reward_proof
 from shapley.loo_filter import loo_screen
 from shapley.precision import DEFAULT_TOLERANCE_BPS, estimated_bps_gap, minimum_k_for
@@ -27,14 +26,9 @@ from shapley.quality_gate import AUTO_CARRY_BAR, admission_bar, standalone_quali
 from shapley.rewards import compute_reward_amounts
 from shapley.shap_reporter import shap_report
 from shapley.shares import share_bps_by_address
-from shapley.tmc_shapley import get_permutation, make_xgboost_utility, seed_to_int, tmc_shapley
-from shapley.tree_serializer import (
-    build_model_tree,
-    encode_input_x,
-    evaluate_tree_fixed_point,
-    model_tree_proof,
-    serialize_tree_to_calldata,
-)
+from shapley.tmc_shapley import get_permutation, seed_to_int, tmc_shapley
+from shapley.tree_serializer import build_model_tree, model_tree_proof, serialize_tree_to_calldata
+from shapley.verifiable import VerifiableUtility, commit_validation, running_sums
 import auth
 import chain
 import store
@@ -127,17 +121,6 @@ class RunShapleyResponse(BaseModel):
     n_steps: int
 
 
-class CommitPartialSumsRequest(BaseModel):
-    validation_point: List[float]
-
-
-class CommitPartialSumsResponse(BaseModel):
-    partial_sum_root: str
-    tree_outputs: List[int]
-    input_x_hex: str
-    input_x_hash: str
-
-
 class CommitValidationSetRequest(BaseModel):
     operator_signature: Optional[str] = None
     validation_X: List[List[float]]
@@ -146,6 +129,7 @@ class CommitValidationSetRequest(BaseModel):
 
 class CommitValidationSetResponse(BaseModel):
     n_points: int
+    validation_hash: str  # for ModelRegistry.commitValidationSet
 
 
 class ScreenRequest(BaseModel):
@@ -288,34 +272,42 @@ def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
         seed_hex = req.seed_hex
     n = len(datasets)
 
-    utility = make_xgboost_utility(datasets, val_X, val_y, req.model_params)
-    shapley_values = tmc_shapley(seed_hex, n, utility, k_rounds=req.k_rounds)
+    try:
+        validation = commit_validation(val_X, val_y)
+        utility = VerifiableUtility(datasets, validation, req.model_params)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    # An empty coalition scores 0.5 (random), the same baseline the trace uses.
+    shapley_values = tmc_shapley(seed_hex, n, utility, k_rounds=req.k_rounds, empty_value=0.5)
 
     seed_int = seed_to_int(seed_hex)
-    tuples, hashes = [], []
+    tuples, hashes, records = [], [], []
     for k in range(req.k_rounds):
         perm = get_permutation(seed_int, k, n)
-        running, v_prev = [], 0.5
         for pos, idx in enumerate(perm):
-            running.append(idx)
-            v_curr = utility(running)
-            hashes.append(tuple_hash(k, pos, idx, v_curr, v_prev, v_curr - v_prev))
+            rec = utility.record(perm[: pos + 1])
+            hashes.append(
+                tuple_hash(k, pos, idx, rec.score, rec.model_root, len(rec.trees), rec.predictions_hash)
+            )
             tuples.append(
                 {
-                    "round": k,
+                    "permutation": k,
                     "position": pos,
-                    "contributor_idx": idx,
-                    "score_with": v_curr,
-                    "score_without": v_prev,
-                    "marginal": v_curr - v_prev,
+                    "contributor": idx,
+                    "score": rec.score,
+                    "modelRoot": _hex(rec.model_root),
+                    "nTrees": len(rec.trees),
+                    "predictionsHash": _hex(rec.predictions_hash),
                 }
             )
-            v_prev = v_curr
+            records.append(rec)
 
     r.shapley_values = shapley_values
     r.from_chain = req.use_registered_set
     r.tuple_hashes = hashes
     r.tuples = tuples
+    r.step_records = records
+    r.validation = validation
     r.eval_trace_root = build_eval_trace_tree(hashes)
     if all(supplied_addresses):
         try:
@@ -329,6 +321,7 @@ def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
     full_model.fit(np.vstack([d[0] for d in datasets]), np.concatenate([d[1] for d in datasets]))
     r.fitted_model = full_model
     r.validation_X = val_X
+    r.validation_y = val_y
 
     return RunShapleyResponse(
         round_id=round_id,
@@ -350,74 +343,62 @@ def round_status(round_id: int) -> dict:
         "contributor_addresses": r.contributor_addresses,
         "eval_trace_root": _hex(r.eval_trace_root) if r.eval_trace_root else None,
         "n_steps": len(r.tuple_hashes) if r.tuple_hashes else None,
+        "validation_hash": _hex(r.validation.commitment) if r.validation else None,
         "reward_distribution_posted": r.reward_root is not None,
         "share_bps": r.share_bps,
         "shares_locked": r.share_bps is not None,
     }
 
 
+def _require_step(r: Round, step_index: int):
+    if not r.step_records or not 0 <= step_index < len(r.step_records):
+        raise HTTPException(404, "step not found -- has run-shapley been called for this round?")
+    return r.step_records[step_index]
+
+
 @app.get("/dispute/rounds/{round_id}/trace-proof/{step_index}")
 def trace_proof(round_id: int, step_index: int) -> dict:
+    """Everything needed to bisect to, and then reveal, one evaluation step."""
     r = _require_round(round_id)
-    if not r.tuple_hashes or step_index >= len(r.tuple_hashes):
-        raise HTTPException(404, "step not found -- has run-shapley been called for this round?")
-    proof = eval_trace_proof(r.tuple_hashes, step_index)
+    rec = _require_step(r, step_index)
     return {
         "step_index": step_index,
-        "tuple": r.tuples[step_index],
+        "step": r.tuples[step_index],
         "tuple_hash": _hex(r.tuple_hashes[step_index]),
-        "merkle_proof": [_hex(p) for p in proof],
+        "merkle_proof": [_hex(p) for p in eval_trace_proof(r.tuple_hashes, step_index)],
         "root": _hex(r.eval_trace_root),
+        "predictions": rec.predictions,
+        "input_hashes": [_hex(h) for h in r.validation.input_hashes],
+        "labels_hex": _hex(r.validation.labels),
     }
 
 
-@app.post("/dispute/rounds/{round_id}/commit-partial-sums", response_model=CommitPartialSumsResponse)
-def commit_partial_sums(round_id: int, req: CommitPartialSumsRequest) -> CommitPartialSumsResponse:
+@app.get("/dispute/rounds/{round_id}/steps/{step_index}/points/{point}")
+def point_sums(round_id: int, step_index: int, point: int) -> dict:
+    """The step's model, run on one validation point: its running tree sums."""
     r = _require_round(round_id)
-    point_fixed = [int(round(v * 10_000)) for v in req.validation_point]
-    outputs = [evaluate_tree_fixed_point(t, point_fixed) for t in r.tree_dumps]
-    root = build_partial_sum_tree(outputs)
-    input_x = encode_input_x(req.validation_point)
-
-    r.partial_sum_root = root
-    r.tree_outputs_fixed = outputs
-    r.input_x = input_x
-
-    return CommitPartialSumsResponse(
-        partial_sum_root=_hex(root),
-        tree_outputs=outputs,
-        input_x_hex=_hex(input_x),
-        input_x_hash=_hex(Web3.keccak(input_x)),
-    )
-
-
-@app.get("/dispute/rounds/{round_id}/partial-sum-proof/{tree_index}")
-def partial_sum_proof(round_id: int, tree_index: int) -> dict:
-    r = _require_round(round_id)
-    if r.tree_outputs_fixed is None or tree_index >= len(r.tree_outputs_fixed):
-        raise HTTPException(404, "partial sums not committed for this round yet")
-    proof = build_partial_sum_proof(r.tree_outputs_fixed, tree_index)
+    rec = _require_step(r, step_index)
+    if not 0 <= point < len(r.validation.inputs):
+        raise HTTPException(404, "validation point out of range")
     return {
-        "tree_index": tree_index,
-        "partial_sum": r.tree_outputs_fixed[tree_index],
-        "merkle_proof": [_hex(p) for p in proof],
-        "root": _hex(r.partial_sum_root),
+        "input_x_hex": _hex(r.validation.inputs[point]),
+        "partial_sums": running_sums(rec.trees, r.validation.points_fixed[point]),
     }
 
 
-@app.get("/dispute/rounds/{round_id}/tree-params/{tree_index}")
-def tree_params(round_id: int, tree_index: int) -> dict:
+@app.get("/dispute/rounds/{round_id}/steps/{step_index}/trees/{tree_index}")
+def tree_params(round_id: int, step_index: int, tree_index: int) -> dict:
     r = _require_round(round_id)
-    if tree_index >= len(r.tree_dumps):
+    rec = _require_step(r, step_index)
+    if not 0 <= tree_index < len(rec.trees):
         raise HTTPException(404, "tree index out of range")
-    calldata = serialize_tree_to_calldata(r.tree_dumps[tree_index])
-    proof = model_tree_proof(r.tree_hashes, tree_index)
+    calldata = serialize_tree_to_calldata(rec.trees[tree_index])
     return {
         "tree_index": tree_index,
         "tree_params_hex": _hex(calldata),
         "tree_params_bytes": len(calldata),
-        "model_merkle_proof": [_hex(p) for p in proof],
-        "tree_hash": _hex(r.tree_hashes[tree_index]),
+        "model_merkle_proof": [_hex(p) for p in model_tree_proof(rec.tree_hashes, tree_index)],
+        "tree_hash": _hex(rec.tree_hashes[tree_index]),
     }
 
 
@@ -428,9 +409,14 @@ def commit_validation_set(round_id: int, req: CommitValidationSetRequest) -> Com
     must happen before registration/screening opens, and never changes after).
     """
     r = _require_round(round_id)
+    try:
+        validation = commit_validation(req.validation_X, req.validation_y)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    r.validation = validation
     r.validation_X = np.array(req.validation_X)
     r.validation_y = np.array(req.validation_y)
-    return CommitValidationSetResponse(n_points=len(req.validation_X))
+    return CommitValidationSetResponse(n_points=len(req.validation_X), validation_hash=_hex(validation.commitment))
 
 
 @app.post("/oracle/rounds/{round_id}/screening-challenge", response_model=ScreeningChallengeResponse)

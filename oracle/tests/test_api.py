@@ -7,12 +7,15 @@ import json
 
 import numpy as np
 import pytest
+from eth_abi import encode
 from fastapi.testclient import TestClient
 from web3 import Web3
 from xgboost import XGBClassifier
 
 import store
 from main import app
+from merkle.eval_trace_tree import tuple_hash
+from shapley.verifiable import auc_score
 
 client = TestClient(app)
 
@@ -55,7 +58,6 @@ def test_full_dispute_proof_flow_over_http():
     resp = client.post("/oracle/commit-model", json={"trees": tree_dumps, "max_depth": 6})
     assert resp.status_code == 200
     round_id = resp.json()["round_id"]
-    model_root = _h(resp.json()["model_root"])
     assert len(resp.json()["tree_hashes"]) == len(tree_dumps)
 
     # 2. run shapley
@@ -76,45 +78,45 @@ def test_full_dispute_proof_flow_over_http():
     n_steps = body["n_steps"]
     eval_root = _h(body["eval_trace_root"])
 
-    # 3. trace-proof verifies against the committed eval trace root
+    # 3. trace-proof for step 0 gives exactly what the chain checks on reveal
     resp = client.get(f"/dispute/rounds/{round_id}/trace-proof/0")
     assert resp.status_code == 200
     tp = resp.json()
-    from eth_abi import encode
-
-    leaf = Web3.keccak(encode(["uint256", "bytes32"], [0, _h(tp["tuple_hash"])]))
-    assert _verify_proof(leaf, [_h(p) for p in tp["merkle_proof"]], eval_root)
+    step = tp["step"]
+    assert _h(tp["tuple_hash"]) == tuple_hash(
+        step["permutation"],
+        step["position"],
+        step["contributor"],
+        step["score"],
+        _h(step["modelRoot"]),
+        step["nTrees"],
+        _h(step["predictionsHash"]),
+    )
+    assert auc_score(tp["predictions"], _h(tp["labels_hex"])) == step["score"]
+    node = Web3.keccak(encode(["uint256", "bytes32"], [0, _h(tp["tuple_hash"])]))
+    for sibling in tp["merkle_proof"]:  # ordered pairs; index 0 is always the left child
+        node = Web3.keccak(node + _h(sibling))
+    assert node == eval_root
 
     # unknown step -> 404
     assert client.get(f"/dispute/rounds/{round_id}/trace-proof/{n_steps + 5}").status_code == 404
 
-    # 4. commit partial sums for a disputed validation point
-    resp = client.post(f"/dispute/rounds/{round_id}/commit-partial-sums", json={"validation_point": val_X[0]})
+    # 4. the step's running tree sums end at its prediction for that point
+    resp = client.get(f"/dispute/rounds/{round_id}/steps/0/points/3")
     assert resp.status_code == 200
-    ps = resp.json()
-    ps_root = _h(ps["partial_sum_root"])
-    assert len(ps["tree_outputs"]) == len(tree_dumps)
+    assert len(resp.json()["partial_sums"]) == step["nTrees"]
+    assert resp.json()["partial_sums"][-1] == tp["predictions"][3]
 
-    # 5. partial-sum-proof verifies
-    resp = client.get(f"/dispute/rounds/{round_id}/partial-sum-proof/0")
-    assert resp.status_code == 200
-    psp = resp.json()
-    ps_leaf = Web3.keccak(encode(["uint256", "int256"], [0, psp["partial_sum"]]))
-    node = ps_leaf
-    for sibling in psp["merkle_proof"]:  # ordered pairs; index 0 is always the left child
-        node = Web3.keccak(node + _h(sibling))
-    assert node == ps_root
-
-    # 6. tree-params verifies against the model root
-    resp = client.get(f"/dispute/rounds/{round_id}/tree-params/0")
+    # 5. a tree verifies against the model root that step committed
+    resp = client.get(f"/dispute/rounds/{round_id}/steps/0/trees/0")
     assert resp.status_code == 200
     tpar = resp.json()
     tree_hash = Web3.keccak(_h(tpar["tree_params_hex"]))
     assert tree_hash.hex() == tpar["tree_hash"][2:]
     model_leaf = Web3.keccak(encode(["uint256", "bytes32"], [0, tree_hash]))
-    assert _verify_proof(model_leaf, [_h(p) for p in tpar["model_merkle_proof"]], model_root)
+    assert _verify_proof(model_leaf, [_h(p) for p in tpar["model_merkle_proof"]], _h(step["modelRoot"]))
 
-    # 7. SHAP report is available now that run-shapley has fit the full model
+    # 6. SHAP report is available now that run-shapley has fit the full model
     resp = client.get(f"/oracle/rounds/{round_id}/shap-report")
     assert resp.status_code == 200
     report = resp.json()
@@ -283,8 +285,6 @@ def test_reward_distribution_and_claim_proof_flow():
     resp = client.get(f"/oracle/rounds/{round_id}/claim-proof/{addresses[0]}")
     assert resp.status_code == 200
     cp = resp.json()
-    from eth_abi import encode
-
     leaf = Web3.keccak(encode(["address", "uint256"], [Web3.to_checksum_address(addresses[0]), int(cp["amount"])]))
     assert _verify_proof(leaf, [_h(p) for p in cp["merkle_proof"]], reward_root)
 

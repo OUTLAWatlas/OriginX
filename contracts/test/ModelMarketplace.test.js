@@ -1,36 +1,19 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
-const { orderedPair, merkleRoot, merkleProof } = require("./helpers/merkle");
+const { buildRound, player } = require("./helpers/dispute");
 
-const abiCoder = ethers.AbiCoder.defaultAbiCoder();
 const PURCHASE_HOLD = 2 * 24 * 3600;
-
-// Same leaf-only synthetic tree trick as DisputeGame.test.js -- this suite isn't
-// testing the bisection mechanics themselves, just that ModelMarketplace reacts
-// correctly to whatever DisputeGame resolves.
-function encodeLeafOnlyTree(fixedPointValue) {
-  const buf = Buffer.alloc(8);
-  buf.writeInt32BE(fixedPointValue, 2);
-  buf[6] = 0xff;
-  return ethers.hexlify(buf);
-}
 
 describe("ModelMarketplace", function () {
   const MIN_BOND = ethers.parseEther("0.01");
   const ROUND_ID = 1;
   // The round's evaluation trace, shared: the root posted with the split has to
   // be the same tree a dispute bisects, or no honest dispute could ever match.
-  const TUPLE_HASHES = [0, 1, 2, 3].map((i) => ethers.keccak256(ethers.toUtf8Bytes(`tuple-${i}`)));
-  const L1_LEAVES = TUPLE_HASHES.map((h, i) => ethers.keccak256(abiCoder.encode(["uint256", "bytes32"], [i, h])));
-  const ROUND_TRACE_ROOT = merkleRoot(L1_LEAVES);
-  // A different round's trace, used to prove a dispute about it cannot refund
-  // a purchase made against this one.
-  const OTHER_TUPLE_HASHES = [0, 1, 2, 3].map((i) => ethers.keccak256(ethers.toUtf8Bytes(`other-${i}`)));
-  const OTHER_L1_LEAVES = OTHER_TUPLE_HASHES.map((h, i) =>
-    ethers.keccak256(abiCoder.encode(["uint256", "bytes32"], [i, h]))
-  );
-  const OTHER_TRACE_ROOT = merkleRoot(OTHER_L1_LEAVES);
+  // It claims a score its predictions do not give, so a dispute that gets as
+  // far as the reveal catches it.
+  const ROUND = buildRound({ score: 123n });
+  const ROUND_TRACE_ROOT = ROUND.traceRoot;
 
   async function deploy() {
     const [operator, alice, bob, buyer] = await ethers.getSigners();
@@ -93,7 +76,7 @@ describe("ModelMarketplace", function () {
 
     it("refuses to lock while a provider dispute is open, and after the oracle loses it", async function () {
       const { operator, alice, buyer, modelRegistry, disputeGame, marketplace } = await deploy();
-      await modelRegistry.connect(operator).commitModel(ROUND_ID, ethers.id("model"), 2, 1);
+      await modelRegistry.connect(operator).commitValidationSet(ROUND_ID, ROUND.validationHash);
       await marketplace.connect(operator).proposeResult(ROUND_ID, ROUND_TRACE_ROOT);
       await disputeGame.connect(buyer).initiateDispute(ROUND_ID, ROUND_TRACE_ROOT, 4, 0, { value: MIN_BOND });
       await time.increase(CHALLENGE_WINDOW + 1);
@@ -105,7 +88,7 @@ describe("ModelMarketplace", function () {
 
     it("locks once the oracle has won the dispute", async function () {
       const { operator, alice, buyer, modelRegistry, disputeGame, marketplace } = await deploy();
-      await modelRegistry.connect(operator).commitModel(ROUND_ID, ethers.id("model"), 2, 1);
+      await modelRegistry.connect(operator).commitValidationSet(ROUND_ID, ROUND.validationHash);
       await marketplace.connect(operator).proposeResult(ROUND_ID, ROUND_TRACE_ROOT);
       await disputeGame.connect(buyer).initiateDispute(ROUND_ID, ROUND_TRACE_ROOT, 4, 0, { value: MIN_BOND });
       await disputeGame.connect(operator).respondToDispute(1, { value: MIN_BOND });
@@ -169,54 +152,23 @@ describe("ModelMarketplace", function () {
   });
 
   describe("buyer disputes", function () {
-    // Mirrors DisputeGame.test.js's proven fixture exactly (2-tree model, 4-step
-    // trace) -- a 1-tree model can't be L2-bisected, since bisectL2 needs a valid
-    // integer midpoint strictly between l2Lo and l2Hi, which a width-1 interval
-    // never has.
-    async function driveDisputeToResolution(
+    // With `oracleWins` the buyer stops after the oracle answers, and loses by
+    // timeout later. Otherwise the reveal exposes the false score at once.
+    async function openDispute(
       { disputeGame, modelRegistry, operator, buyer },
       disputeKind,
-      lie,
-      traceHashes = TUPLE_HASHES,
+      { oracleWins = false, round = ROUND } = {},
     ) {
-      const tree0 = encodeLeafOnlyTree(30000);
-      const tree1 = encodeLeafOnlyTree(20000);
-      const treeHashes = [ethers.keccak256(tree0), ethers.keccak256(tree1)];
-      const modelLeaves = treeHashes.map((h, i) =>
-        ethers.keccak256(abiCoder.encode(["uint256", "bytes32"], [i, h]))
-      );
-      const modelRoot = merkleRoot(modelLeaves);
+      await modelRegistry.connect(operator).commitValidationSet(ROUND_ID, round.validationHash);
 
-      await modelRegistry.connect(operator).commitModel(ROUND_ID, modelRoot, 2, 1);
-
-      const inputX = ethers.hexlify(Buffer.from([0, 0]));
-      const inputXHash = ethers.keccak256(inputX);
-
-      const tupleHashes = traceHashes;
-      const l1Leaves = tupleHashes.map((h, i) => ethers.keccak256(abiCoder.encode(["uint256", "bytes32"], [i, h])));
-      const evalRoot = merkleRoot(l1Leaves);
-
-      const oracle = operator; // only the operator may answer a dispute
-      await disputeGame.connect(buyer).initiateDispute(ROUND_ID, evalRoot, 4, disputeKind, { value: MIN_BOND });
-      const disputeId = 1;
-      await disputeGame.connect(oracle).respondToDispute(disputeId, { value: MIN_BOND });
-      await disputeGame.connect(buyer).bisectL1(disputeId, 2, tupleHashes[2], merkleProof(l1Leaves, 2), true);
-      await disputeGame.connect(buyer).bisectL1(disputeId, 1, tupleHashes[1], merkleProof(l1Leaves, 1), true);
-
-      const claimedDelta = lie ? 99999n : 20000n;
-      const l2Leaves = [30000n, claimedDelta].map((v, i) =>
-        ethers.keccak256(abiCoder.encode(["uint256", "int256"], [i, v]))
-      );
-      const outputProof = merkleProof(l2Leaves, 1, orderedPair);
-      await disputeGame.connect(oracle).commitL2(disputeId, merkleRoot(l2Leaves, orderedPair), inputXHash);
-      await disputeGame.connect(buyer).bisectL2(disputeId, 1, claimedDelta, outputProof, false);
-
-      const modelProof = merkleProof(modelLeaves, 1);
-      await disputeGame
-        .connect(oracle)
-        .submitTreeProof(disputeId, tree1, modelProof, inputX, claimedDelta, outputProof);
-
-      return disputeId;
+      const game = player(disputeGame, round, buyer, operator);
+      await game.open(disputeKind);
+      await game.respond();
+      if (!oracleWins) {
+        await game.bisectTrace();
+        await game.reveal();
+      }
+      return 1;
     }
 
     it("refunds the buyer when their dispute wins", async function () {
@@ -227,13 +179,8 @@ describe("ModelMarketplace", function () {
       await marketplace.connect(buyer).purchaseAccess(ROUND_ID, amount);
       const balanceBefore = await token.balanceOf(buyer.address);
 
-      // DisputeKind.BUYER = 1. Oracle "lies" (claims 20000 when real leaf differs) so
-      // the challenger (buyer) wins.
-      const disputeId = await driveDisputeToResolution(
-        { disputeGame, modelRegistry, operator, buyer },
-        1,
-        true
-      );
+      // DisputeKind.BUYER = 1.
+      const disputeId = await openDispute({ disputeGame, modelRegistry, operator, buyer }, 1);
 
       await marketplace.connect(buyer).flagPurchaseDispute(1, disputeId);
       await expect(marketplace.settlePurchase(1))
@@ -251,12 +198,9 @@ describe("ModelMarketplace", function () {
       await postShares(marketplace, operator, alice, bob);
       await marketplace.connect(buyer).purchaseAccess(ROUND_ID, ethers.parseEther("10"));
 
-      const disputeId = await driveDisputeToResolution(
-        { disputeGame, modelRegistry, operator, buyer },
-        1,
-        true,
-        OTHER_TUPLE_HASHES, // a dispute about a different round's trace
-      );
+      const disputeId = await openDispute({ disputeGame, modelRegistry, operator, buyer }, 1, {
+        round: buildRound({ score: 123n, salt: 100 }), // a different round's trace
+      });
 
       await expect(marketplace.connect(buyer).flagPurchaseDispute(1, disputeId)).to.be.revertedWith(
         "ModelMarketplace: dispute is about a different round"
@@ -270,11 +214,7 @@ describe("ModelMarketplace", function () {
 
       // Right round, right winner, wrong kind: a provider dispute is about an
       // undervalued contributor, and must not buy anyone a refund.
-      const disputeId = await driveDisputeToResolution(
-        { disputeGame, modelRegistry, operator, buyer },
-        0,
-        true,
-      );
+      const disputeId = await openDispute({ disputeGame, modelRegistry, operator, buyer }, 0);
 
       await expect(marketplace.connect(buyer).flagPurchaseDispute(1, disputeId)).to.be.revertedWith(
         "ModelMarketplace: not a buyer dispute"
@@ -295,13 +235,11 @@ describe("ModelMarketplace", function () {
       const amount = ethers.parseEther("10");
       await marketplace.connect(buyer).purchaseAccess(ROUND_ID, amount);
 
-      const disputeId = await driveDisputeToResolution(
-        { disputeGame, modelRegistry, operator, buyer },
-        1,
-        false // oracle tells the truth -> oracle wins, buyer's challenge loses
-      );
+      const disputeId = await openDispute({ disputeGame, modelRegistry, operator, buyer }, 1, { oracleWins: true });
 
       await marketplace.connect(buyer).flagPurchaseDispute(1, disputeId);
+      await time.increase(PURCHASE_HOLD + 1);
+      await disputeGame.resolveTimeout(disputeId); // the buyer walked away
       await expect(marketplace.settlePurchase(1)).to.emit(marketplace, "PurchaseReleased").withArgs(1);
 
       expect(await marketplace.claimable(alice.address)).to.equal((amount * 6000n) / 10000n);

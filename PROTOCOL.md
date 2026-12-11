@@ -139,6 +139,30 @@ refuses the round outright: the posted result is proven untrustworthy, the oracl
 bond is already slashed on-chain by `DisputeGame`, and the operator must recompute and
 re-post.
 
+### What a dispute checks
+
+Every trace step commits three things for its coalition: the model's Merkle root, the
+model's prediction for each validation point, and the AUC of those predictions. The
+validation set (input hashes and labels) is committed once on `ModelRegistry`.
+
+1. **Bisect** the trace to one step.
+2. **Reveal:** the oracle opens the step and the chain recomputes the AUC from the
+   predictions. A score that does not follow loses here.
+3. **Challenge a prediction:** the challenger picks a validation point. The oracle
+   commits the model's running total after each tree, ending at the claimed prediction.
+4. **Bisect** the trees and replay the one contested tree on-chain.
+
+| Lie | Caught on-chain? |
+|---|---|
+| Score does not match the predictions | Yes, at the reveal |
+| Prediction does not match the committed model | Yes, at the tree replay |
+| Model is not what training on that coalition gives | **No.** The chain cannot retrain |
+| Shapley values or shares do not follow from the step scores | **No.** Recompute off-chain |
+
+Scores are integers on both sides (AUC x 1e6, floored; predictions are fixed-point
+sums of tree outputs). The validation set is capped at 256 points: the reveal costs
+about 0.9M gas at 100 points and 4.5M at 256.
+
 ## 8. Contract-level changes
 
 - **New `ModelMarketplace.sol`**: `purchaseAccess`, `shareBps[roundId][contributor]`

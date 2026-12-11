@@ -21,11 +21,27 @@ contract ModelRegistry {
 
     address public immutable operator;
     mapping(uint256 => ModelCommitment) public models;
+    /// @notice keccak256(abi.encode(bytes32[] inputHashes, bytes labels)) of each
+    /// round's held-out validation set. DisputeGame scores disputes against it.
+    mapping(uint256 => bytes32) public validationHash;
 
+    event ValidationSetCommitted(uint256 indexed roundId, bytes32 validationHash);
     event ModelCommitted(uint256 indexed roundId, bytes32 merkleRoot, uint256 nTrees, uint256 maxDepth);
 
     constructor(address _operator) {
         operator = _operator;
+    }
+
+    /// @notice Write-once: a validation set that could be swapped after the fact
+    /// would let any claimed score be made to follow from it.
+    function commitValidationSet(uint256 roundId, bytes32 hash) external {
+        require(msg.sender == operator, "ModelRegistry: not operator");
+        require(validationHash[roundId] == bytes32(0), "ModelRegistry: validation set already committed");
+        require(hash != bytes32(0), "ModelRegistry: empty validation set");
+
+        validationHash[roundId] = hash;
+
+        emit ValidationSetCommitted(roundId, hash);
     }
 
     function commitModel(uint256 roundId, bytes32 merkleRoot, uint256 nTrees, uint256 maxDepth) external {

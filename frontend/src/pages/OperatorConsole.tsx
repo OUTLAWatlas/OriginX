@@ -20,6 +20,7 @@ interface ChainState {
   contributors: number;
   seed: string;
   modelCommitted: boolean;
+  validationCommitted: boolean;
   sharesPosted: boolean;
   proposedRoot: string;
   /** Seconds left before the published result may lock. */
@@ -54,7 +55,7 @@ export function OperatorConsole({ roundId }: { roundId: number }) {
     setError(null);
     try {
       const { registry, models, marketplace } = contracts;
-      const [exists, open, seed, count, modelCommitted, sharesPosted, revealBlock, head, proposedRoot, proposedAt, window, latest] = await Promise.all([
+      const [exists, open, seed, count, modelCommitted, sharesPosted, revealBlock, head, proposedRoot, proposedAt, window, latest, validationHash] = await Promise.all([
         registry.roundExists(roundId) as Promise<boolean>,
         registry.registrationOpen(roundId) as Promise<boolean>,
         registry.seed(roundId) as Promise<string>,
@@ -67,12 +68,14 @@ export function OperatorConsole({ roundId }: { roundId: number }) {
         marketplace.proposedAt(roundId) as Promise<bigint>,
         marketplace.CHALLENGE_WINDOW() as Promise<bigint>,
         contracts.operator.provider!.getBlock("latest"),
+        models.validationHash(roundId) as Promise<string>,
       ]);
       setChainState({
         phase: !exists ? "none" : open ? "open" : "closed",
         contributors: Number(count),
         seed,
         modelCommitted,
+        validationCommitted: validationHash !== ZERO,
         sharesPosted,
         proposedRoot,
         windowLeft: Math.max(0, Number(proposedAt + window) - latest!.timestamp),
@@ -196,6 +199,18 @@ export function OperatorConsole({ roundId }: { roundId: number }) {
         const body = await res.json();
         if (!res.ok) throw new Error(body.detail ?? "run-shapley failed");
         return `Valued ${body.shapley_values.length} contributions over ${body.n_steps} trace steps.`;
+      },
+    },
+    {
+      key: "validation",
+      label: "Commit the validation set",
+      done: cs.validationCommitted,
+      detail: "Disputed scores are recomputed on-chain against it, so it has to be fixed there first.",
+      cta: "Commit validation set",
+      action: async () => {
+        if (!round?.validation_hash) throw new Error("the oracle has no validation set for this round yet");
+        await (await contracts.models.commitValidationSet(roundId, round.validation_hash)).wait();
+        return `Committed round ${roundId}'s validation set.`;
       },
     },
     {
