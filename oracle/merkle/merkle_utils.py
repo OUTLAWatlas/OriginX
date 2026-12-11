@@ -16,7 +16,12 @@ def _keccak_pair(a: bytes, b: bytes) -> bytes:
     return Web3.keccak(lo + hi)
 
 
-def build_layers(leaves: List[bytes]) -> List[List[bytes]]:
+def ordered_pair(a: bytes, b: bytes) -> bytes:
+    """Left-then-right, for trees where a leaf's position must be provable."""
+    return Web3.keccak(a + b)
+
+
+def build_layers(leaves: List[bytes], pair=_keccak_pair) -> List[List[bytes]]:
     if not leaves:
         raise ValueError("cannot build a Merkle tree from zero leaves")
 
@@ -27,16 +32,16 @@ def build_layers(leaves: List[bytes]) -> List[List[bytes]]:
     layers = [layer]
     while len(layers[-1]) > 1:
         current = layers[-1]
-        layers.append([_keccak_pair(current[i], current[i + 1]) for i in range(0, len(current), 2)])
+        layers.append([pair(current[i], current[i + 1]) for i in range(0, len(current), 2)])
     return layers
 
 
-def merkle_root(leaves: List[bytes]) -> bytes:
-    return build_layers(leaves)[-1][0]
+def merkle_root(leaves: List[bytes], pair=_keccak_pair) -> bytes:
+    return build_layers(leaves, pair)[-1][0]
 
 
-def merkle_proof(leaves: List[bytes], index: int) -> List[bytes]:
-    layers = build_layers(leaves)
+def merkle_proof(leaves: List[bytes], index: int, pair=_keccak_pair) -> List[bytes]:
+    layers = build_layers(leaves, pair)
     proof = []
     idx = index
     for layer in layers[:-1]:

@@ -29,6 +29,30 @@ async function main() {
   }
 
   const [operator] = await ethers.getSigners();
+  const marketplace = await ethers.getContractAt("ModelMarketplace", addresses.ModelMarketplace, operator);
+
+  // The trace root binds this split to the round it came from, so a dispute
+  // about some other round cannot be used to refund a purchase made here.
+  const statusRes = await fetch(`${ORACLE_URL}/oracle/rounds/${ROUND_ID}`);
+  const status = await statusRes.json();
+  if (!statusRes.ok) throw new Error(`oracle: ${status.detail ?? JSON.stringify(status)}`);
+  if (!status.eval_trace_root) throw new Error(`round ${ROUND_ID} has no evaluation trace root yet`);
+
+  // A split can only lock after its challenge window, so the first run
+  // publishes the result and a later run posts the shares.
+  const proposed = await marketplace.proposedRoot(ROUND_ID);
+  if (proposed.toLowerCase() !== status.eval_trace_root.toLowerCase()) {
+    await (await marketplace.proposeResult(ROUND_ID, status.eval_trace_root)).wait();
+    console.log(`result published; run again once the challenge window closes`);
+    return;
+  }
+  const lockableAt = (await marketplace.proposedAt(ROUND_ID)) + (await marketplace.CHALLENGE_WINDOW());
+  const now = BigInt((await ethers.provider.getBlock("latest")).timestamp);
+  if (now < lockableAt) {
+    console.log(`challenge window open for ${lockableAt - now} more seconds`);
+    return;
+  }
+
   const sig = await operatorSignature(operator, "lock-shares", ROUND_ID);
   const url =
     `${ORACLE_URL}/oracle/rounds/${ROUND_ID}/lock-shares` +
@@ -39,15 +63,6 @@ async function main() {
 
   console.log(`round ${ROUND_ID}: ${body.contributors.length} contributors, ${body.total_bps} bps total`);
   if (!body.chain_checked) console.warn("WARNING: dispute gate did not run (chain was unreachable)");
-
-  const marketplace = await ethers.getContractAt("ModelMarketplace", addresses.ModelMarketplace, operator);
-
-  // The trace root binds this split to the round it came from, so a dispute
-  // about some other round cannot be used to refund a purchase made here.
-  const statusRes = await fetch(`${ORACLE_URL}/oracle/rounds/${ROUND_ID}`);
-  const status = await statusRes.json();
-  if (!statusRes.ok) throw new Error(`oracle: ${status.detail ?? JSON.stringify(status)}`);
-  if (!status.eval_trace_root) throw new Error(`round ${ROUND_ID} has no evaluation trace root yet`);
 
   const tx = await marketplace.postShares(ROUND_ID, body.contributors, body.share_bps, status.eval_trace_root);
   await tx.wait();

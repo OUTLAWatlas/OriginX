@@ -91,7 +91,8 @@ def main() -> None:
     if not w3.is_connected():
         raise SystemExit(f"Can't reach a Hardhat node at {RPC_URL} -- run `npx hardhat node` in contracts/ first.")
 
-    operator, challenger, oracle = w3.eth.accounts[0], w3.eth.accounts[1], w3.eth.accounts[2]
+    operator, challenger = w3.eth.accounts[0], w3.eth.accounts[1]
+    oracle = operator  # DisputeGame only lets the operator answer a dispute
     log(f"connected to {RPC_URL} | operator={operator[:10]}.. challenger={challenger[:10]}.. oracle={oracle[:10]}..")
 
     # ---- 1. Train a tiny real XGBoost model on synthetic contributor data ----
@@ -135,7 +136,12 @@ def main() -> None:
     val_point = val_X[0]
     val_point_fixed = [int(round(float(v) * 10_000)) for v in val_point]
     tree_outputs_fixed = [evaluate_tree_fixed_point(t, val_point_fixed) for t in tree_dumps]
-    partial_sum_root = build_partial_sum_tree(tree_outputs_fixed)
+    # What the oracle commits. A lying oracle has to lie here: the terminal proof
+    # only accepts the committed value. Tree 0 is where the left-only bisection ends.
+    committed_outputs = list(tree_outputs_fixed)
+    if args.corrupt:
+        committed_outputs[0] += 999_999
+    partial_sum_root = build_partial_sum_tree(committed_outputs)
     input_x = encode_input_x([float(v) for v in val_point])
     log(f"real per-tree outputs for the disputed validation point: {tree_outputs_fixed}")
 
@@ -170,7 +176,7 @@ def main() -> None:
         0,
         len(tree_dumps),
         lambda mid: dispute_game.functions.bisectL2(
-            dispute_id, mid, tree_outputs_fixed[mid], partial_sum_proof(tree_outputs_fixed, mid), True
+            dispute_id, mid, committed_outputs[mid], partial_sum_proof(committed_outputs, mid), True
         ).transact({"from": challenger}),
     )
     log(f"L2 converged on tree index {isolated_tree}")
@@ -179,12 +185,12 @@ def main() -> None:
     tree_calldata = serialize_tree_to_calldata(tree_dumps[isolated_tree])
     model_proof = model_tree_proof(tree_hashes, isolated_tree)
     real_value = tree_outputs_fixed[isolated_tree]
-    claimed = real_value + 999_999 if args.corrupt else real_value
+    claimed = committed_outputs[isolated_tree]
     if args.corrupt:
-        log(f"--corrupt: oracle claims tree {isolated_tree} outputs {claimed}, but it really outputs {real_value}")
+        log(f"--corrupt: oracle committed tree {isolated_tree} outputs {claimed}, but it really outputs {real_value}")
 
     tx = dispute_game.functions.submitTreeProof(
-        dispute_id, tree_calldata, model_proof, input_x, claimed
+        dispute_id, tree_calldata, model_proof, input_x, claimed, partial_sum_proof(committed_outputs, isolated_tree)
     ).transact({"from": oracle})
     receipt = w3.eth.wait_for_transaction_receipt(tx)
     resolved = dispute_game.events.DisputeResolved().process_receipt(receipt)[0]["args"]

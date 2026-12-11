@@ -1,7 +1,7 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
-const { merkleRoot, merkleProof } = require("./helpers/merkle");
+const { orderedPair, merkleRoot, merkleProof } = require("./helpers/merkle");
 
 const abiCoder = ethers.AbiCoder.defaultAbiCoder();
 const PURCHASE_HOLD = 2 * 24 * 3600;
@@ -50,7 +50,15 @@ describe("ModelMarketplace", function () {
     return { operator, alice, bob, buyer, token, modelRegistry, disputeGame, marketplace };
   }
 
+  const CHALLENGE_WINDOW = 2 * 24 * 3600;
+
+  async function publish(marketplace, operator) {
+    await marketplace.connect(operator).proposeResult(ROUND_ID, ROUND_TRACE_ROOT);
+    await time.increase(CHALLENGE_WINDOW + 1);
+  }
+
   async function postShares(marketplace, operator, alice, bob, aliceBps = 6000, bobBps = 4000) {
+    if (!(await marketplace.roundLocked(ROUND_ID))) await publish(marketplace, operator);
     await marketplace
       .connect(operator)
       .postShares(ROUND_ID, [alice.address, bob.address], [aliceBps, bobBps], ROUND_TRACE_ROOT);
@@ -66,8 +74,51 @@ describe("ModelMarketplace", function () {
     await expect(postShares(marketplace, operator, alice, bob)).to.be.revertedWith("ModelMarketplace: already locked");
   });
 
+  describe("challenge window", function () {
+    const post = (m, operator, alice) =>
+      m.connect(operator).postShares(ROUND_ID, [alice.address], [10000], ROUND_TRACE_ROOT);
+
+    it("refuses to lock a result that was never proposed, or too early", async function () {
+      const { operator, alice, marketplace } = await deploy();
+      await expect(post(marketplace, operator, alice)).to.be.revertedWith("ModelMarketplace: result was not proposed");
+
+      await marketplace.connect(operator).proposeResult(ROUND_ID, ROUND_TRACE_ROOT);
+      await expect(post(marketplace, operator, alice)).to.be.revertedWith(
+        "ModelMarketplace: challenge window still open"
+      );
+
+      await time.increase(CHALLENGE_WINDOW + 1);
+      await post(marketplace, operator, alice);
+    });
+
+    it("refuses to lock while a provider dispute is open, and after the oracle loses it", async function () {
+      const { operator, alice, buyer, modelRegistry, disputeGame, marketplace } = await deploy();
+      await modelRegistry.connect(operator).commitModel(ROUND_ID, ethers.id("model"), 2, 1);
+      await marketplace.connect(operator).proposeResult(ROUND_ID, ROUND_TRACE_ROOT);
+      await disputeGame.connect(buyer).initiateDispute(ROUND_ID, ROUND_TRACE_ROOT, 4, 0, { value: MIN_BOND });
+      await time.increase(CHALLENGE_WINDOW + 1);
+
+      await expect(post(marketplace, operator, alice)).to.be.revertedWith("ModelMarketplace: result is disputed");
+      await disputeGame.resolveTimeout(1); // oracle never answered: challenger wins
+      await expect(post(marketplace, operator, alice)).to.be.revertedWith("ModelMarketplace: result is disputed");
+    });
+
+    it("locks once the oracle has won the dispute", async function () {
+      const { operator, alice, buyer, modelRegistry, disputeGame, marketplace } = await deploy();
+      await modelRegistry.connect(operator).commitModel(ROUND_ID, ethers.id("model"), 2, 1);
+      await marketplace.connect(operator).proposeResult(ROUND_ID, ROUND_TRACE_ROOT);
+      await disputeGame.connect(buyer).initiateDispute(ROUND_ID, ROUND_TRACE_ROOT, 4, 0, { value: MIN_BOND });
+      await disputeGame.connect(operator).respondToDispute(1, { value: MIN_BOND });
+      await time.increase(CHALLENGE_WINDOW + 1);
+      await disputeGame.resolveTimeout(1); // challenger walked away: oracle wins
+
+      await post(marketplace, operator, alice);
+    });
+  });
+
   it("rejects shares that don't sum to 10000 bps", async function () {
     const { operator, alice, bob, marketplace } = await deploy();
+    await publish(marketplace, operator);
     await expect(
       marketplace.connect(operator).postShares(ROUND_ID, [alice.address, bob.address], [6000, 3000], ROUND_TRACE_ROOT)
     ).to.be.revertedWith("ModelMarketplace: shares must sum to 10000 bps");
@@ -145,21 +196,25 @@ describe("ModelMarketplace", function () {
       const l1Leaves = tupleHashes.map((h, i) => ethers.keccak256(abiCoder.encode(["uint256", "bytes32"], [i, h])));
       const evalRoot = merkleRoot(l1Leaves);
 
-      const oracle = operator; // any second signer works as the responding "oracle"
+      const oracle = operator; // only the operator may answer a dispute
       await disputeGame.connect(buyer).initiateDispute(ROUND_ID, evalRoot, 4, disputeKind, { value: MIN_BOND });
       const disputeId = 1;
       await disputeGame.connect(oracle).respondToDispute(disputeId, { value: MIN_BOND });
       await disputeGame.connect(buyer).bisectL1(disputeId, 2, tupleHashes[2], merkleProof(l1Leaves, 2), true);
       await disputeGame.connect(buyer).bisectL1(disputeId, 1, tupleHashes[1], merkleProof(l1Leaves, 1), true);
 
-      const l2Leaves = [0, 1].map((i) => ethers.keccak256(abiCoder.encode(["uint256", "int256"], [i, i])));
-      const partialSumRoot = merkleRoot(l2Leaves);
-      await disputeGame.connect(oracle).commitL2(disputeId, partialSumRoot, inputXHash);
-      await disputeGame.connect(buyer).bisectL2(disputeId, 1, 1, merkleProof(l2Leaves, 1), false);
+      const claimedDelta = lie ? 99999n : 20000n;
+      const l2Leaves = [30000n, claimedDelta].map((v, i) =>
+        ethers.keccak256(abiCoder.encode(["uint256", "int256"], [i, v]))
+      );
+      const outputProof = merkleProof(l2Leaves, 1, orderedPair);
+      await disputeGame.connect(oracle).commitL2(disputeId, merkleRoot(l2Leaves, orderedPair), inputXHash);
+      await disputeGame.connect(buyer).bisectL2(disputeId, 1, claimedDelta, outputProof, false);
 
       const modelProof = merkleProof(modelLeaves, 1);
-      const claimedDelta = lie ? 99999n : 20000n;
-      await disputeGame.connect(oracle).submitTreeProof(disputeId, tree1, modelProof, inputX, claimedDelta);
+      await disputeGame
+        .connect(oracle)
+        .submitTreeProof(disputeId, tree1, modelProof, inputX, claimedDelta, outputProof);
 
       return disputeId;
     }

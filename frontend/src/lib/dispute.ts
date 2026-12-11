@@ -1,7 +1,7 @@
 import type { Contract } from "ethers";
-import { parseEther } from "ethers";
+import { AbiCoder, concat, keccak256, parseEther } from "ethers";
 
-import { commitPartialSums, getPartialSumProof, getTraceProof, getTreeParams } from "./api";
+import { commitPartialSums, getTraceProof, getTreeParams } from "./api";
 import type { PartialSumCommitment } from "./api";
 
 export const MIN_BOND = parseEther("0.01");
@@ -96,53 +96,89 @@ export async function bisectTrace(
 }
 
 /**
+ * Merkle layers over the per-tree outputs, matching oracle/merkle/partial_sum_tree.py:
+ * ordered pairs, last leaf repeated up to a power of two. Built here so the demo
+ * can commit a false output and still prove it.
+ */
+function outputLayers(outputs: number[]): string[][] {
+  const coder = AbiCoder.defaultAbiCoder();
+  let layer = outputs.map((v, i) => keccak256(coder.encode(["uint256", "int256"], [i, v])));
+  while (layer.length & (layer.length - 1)) layer.push(layer[layer.length - 1]);
+  const layers = [layer];
+  while (layer.length > 1) {
+    const prev = layer;
+    layer = Array.from({ length: prev.length / 2 }, (_, i) => keccak256(concat([prev[2 * i], prev[2 * i + 1]])));
+    layers.push(layer);
+  }
+  return layers;
+}
+
+function outputProof(outputs: number[], index: number): string[] {
+  return outputLayers(outputs)
+    .slice(0, -1)
+    .map((layer, depth) => layer[(index >> depth) ^ 1]);
+}
+
+/**
  * The oracle commits its per-tree outputs for the isolated evaluation step.
  *
  * Returns the commitment because the terminal proof needs the exact same one:
  * the endpoint recomputes from the validation point it is given, so asking it
  * again later with a different point would commit to different outputs.
+ *
+ * `honest = false` falsifies the last tree's output, to show the chain catching
+ * it. The lie has to happen here: the terminal proof only accepts what was
+ * committed.
  */
 export async function commitTreeOutputs(
   game: Contract,
   roundId: number,
   disputeId: number,
   validationPoint: number[],
+  honest: boolean,
 ): Promise<PartialSumCommitment> {
-  const committed = await commitPartialSums(roundId, validationPoint);
+  const real = await commitPartialSums(roundId, validationPoint);
+  const outputs = [...real.tree_outputs];
+  if (!honest) outputs[outputs.length - 1] += 999_999;
+  const root = outputLayers(outputs).at(-1)![0];
+  const committed = { ...real, tree_outputs: outputs, partial_sum_root: root };
   await (await game.commitL2(disputeId, committed.partial_sum_root, committed.input_x_hash)).wait();
   return committed;
 }
 
 export async function bisectTrees(
   game: Contract,
-  roundId: number,
+  committed: PartialSumCommitment,
   d: DisputeState,
   challengerDisputesLeft: boolean,
 ): Promise<void> {
   const mid = Math.floor((d.l2Lo + d.l2Hi) / 2);
-  const proof = await getPartialSumProof(roundId, mid);
-  await (await game.bisectL2(d.id, mid, proof.partial_sum, proof.merkle_proof, challengerDisputesLeft)).wait();
+  const { tree_outputs } = committed;
+  await (
+    await game.bisectL2(d.id, mid, tree_outputs[mid], outputProof(tree_outputs, mid), challengerDisputesLeft)
+  ).wait();
 }
 
 /**
- * The terminal step: replay the one isolated tree on-chain.
- *
- * `honest` decides whether the oracle submits the output it really computed or
- * a wrong one. Submitting a lie here is the whole point of the demo: it is how
- * you see the chain contradict the oracle rather than take its word.
+ * The terminal step: replay the one isolated tree on-chain and compare it with
+ * the output the oracle committed for it.
  */
 export async function submitTreeProof(
   game: Contract,
   roundId: number,
   d: DisputeState,
   committed: PartialSumCommitment,
-  honest: boolean,
 ): Promise<void> {
   const params = await getTreeParams(roundId, d.isolatedTreeIdx);
-  const real = committed.tree_outputs[d.isolatedTreeIdx];
-  const claimed = honest ? real : real + 999_999;
   await (
-    await game.submitTreeProof(d.id, params.tree_params_hex, params.model_merkle_proof, committed.input_x_hex, claimed)
+    await game.submitTreeProof(
+      d.id,
+      params.tree_params_hex,
+      params.model_merkle_proof,
+      committed.input_x_hex,
+      committed.tree_outputs[d.isolatedTreeIdx],
+      outputProof(committed.tree_outputs, d.isolatedTreeIdx),
+    )
   ).wait();
 }
 

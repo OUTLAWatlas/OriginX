@@ -50,6 +50,9 @@ contract DisputeGame {
     ModelRegistry public immutable modelRegistry;
     uint256 public disputeCount;
     mapping(uint256 => Dispute) public disputes;
+    /// @dev Provider disputes per (round, trace root) that are open or were lost
+    /// by the oracle. A result cannot lock while this is non-zero.
+    mapping(bytes32 => uint256) private blocking;
 
     uint256 public constant ROUND_DURATION = 2 days;
     uint256 public constant MIN_BOND = 0.01 ether;
@@ -95,8 +98,15 @@ contract DisputeGame {
         d.challengerBond = msg.value;
         d.state = GameState.AWAITING_L1;
         d.kind = kind;
+        if (kind == DisputeKind.PROVIDER) blocking[keccak256(abi.encode(roundId, evalTraceMerkleRoot))]++;
 
         emit DisputeInitiated(disputeId, msg.sender, kind);
+    }
+
+    /// @notice True while a provider dispute against this result is open, and
+    /// forever once one has been won.
+    function isBlocked(uint256 roundId, bytes32 evalTraceMerkleRoot) external view returns (bool) {
+        return blocking[keccak256(abi.encode(roundId, evalTraceMerkleRoot))] > 0;
     }
 
     /// @notice Narrow, stable view for other contracts (e.g. ModelMarketplace) to
@@ -177,9 +187,12 @@ contract DisputeGame {
         emit TreasuryWithdrawn(treasury, amount);
     }
 
+    /// @dev Operator only. If anyone could answer, a challenger could play both
+    /// sides, lose on purpose from the "oracle" wallet, and collect the refund.
     function respondToDispute(uint256 disputeId) external payable {
         Dispute storage d = disputes[disputeId];
         require(d.state == GameState.AWAITING_L1, "DisputeGame: wrong state");
+        require(msg.sender == modelRegistry.operator(), "DisputeGame: only the operator can respond");
         require(msg.value >= MIN_BOND, "DisputeGame: insufficient oracle bond");
 
         d.oracle = msg.sender;
@@ -199,7 +212,7 @@ contract DisputeGame {
     ) external {
         Dispute storage d = disputes[disputeId];
         require(d.state == GameState.L1_BISECTING, "DisputeGame: wrong state");
-        require(msg.sender == d.challenger || msg.sender == d.oracle, "DisputeGame: not a party");
+        require(msg.sender == d.challenger, "DisputeGame: only challenger");
         require(block.timestamp <= d.deadline, "DisputeGame: round timed out");
         require(midpoint > d.l1Lo && midpoint < d.l1Hi, "DisputeGame: midpoint out of range");
 
@@ -247,14 +260,12 @@ contract DisputeGame {
     ) external {
         Dispute storage d = disputes[disputeId];
         require(d.state == GameState.L2_BISECTING, "DisputeGame: wrong state");
-        require(msg.sender == d.challenger || msg.sender == d.oracle, "DisputeGame: not a party");
+        require(msg.sender == d.challenger, "DisputeGame: only challenger");
         require(block.timestamp <= d.deadline, "DisputeGame: round timed out");
         require(midpoint > d.l2Lo && midpoint < d.l2Hi, "DisputeGame: midpoint out of range");
 
-        bytes32 leaf = keccak256(abi.encode(midpoint, partialSumAtMid));
-        require(
-            MerkleProof.verify(merkleProof, d.partialSumMerkleRoot, leaf), "DisputeGame: invalid partial sum proof"
-        );
+        (, uint256 nTrees) = modelRegistry.requireModel(d.roundId);
+        _requireCommittedOutput(d.partialSumMerkleRoot, nTrees, midpoint, partialSumAtMid, merkleProof);
 
         if (challengerDisputesLeft) {
             d.l2Hi = midpoint;
@@ -273,23 +284,32 @@ contract DisputeGame {
     }
 
     /// @dev Terminal step: replay exactly one tree on-chain and compare against what
-    /// the oracle claims that tree contributes. This is the ~96k-gas payoff of the
+    /// the oracle committed for that tree in commitL2. This is the payoff of the
     /// whole bisection: one tree traversal instead of the full ensemble.
+    ///
+    /// Oracle only, and only with the committed value: a free-form claim would let
+    /// the challenger submit garbage to win, or a lying oracle submit the truth.
+    /// An oracle that cannot prove its commitment loses by timeout.
     function submitTreeProof(
         uint256 disputeId,
         bytes calldata treeParams,
         bytes32[] calldata modelMerkleProof,
         bytes calldata inputX,
-        int256 claimedPartialSumDelta
+        int256 claimedPartialSumDelta,
+        bytes32[] calldata outputMerkleProof
     ) external {
         Dispute storage d = disputes[disputeId];
         require(d.state == GameState.AWAITING_TREE_PROOF, "DisputeGame: wrong state");
+        require(msg.sender == d.oracle, "DisputeGame: only oracle");
         require(block.timestamp <= d.deadline, "DisputeGame: round timed out");
         require(keccak256(inputX) == d.inputXHash, "DisputeGame: input mismatch");
 
         bytes32 treeHash = keccak256(treeParams);
         bytes32 treeLeaf = keccak256(abi.encode(d.isolatedTreeIdx, treeHash));
-        (bytes32 modelRoot,) = modelRegistry.requireModel(d.roundId);
+        (bytes32 modelRoot, uint256 nTrees) = modelRegistry.requireModel(d.roundId);
+        _requireCommittedOutput(
+            d.partialSumMerkleRoot, nTrees, d.isolatedTreeIdx, claimedPartialSumDelta, outputMerkleProof
+        );
         require(
             MerkleProof.verify(modelMerkleProof, modelRoot, treeLeaf), "DisputeGame: tree not in committed model"
         );
@@ -303,6 +323,32 @@ contract DisputeGame {
         }
     }
 
+    /// @dev Position-bound Merkle check: the depth is fixed by the tree count and
+    /// left/right comes from the index bits, so each index has exactly one slot.
+    /// OpenZeppelin's sorted-pair verify would let one root hold two different
+    /// values for the same tree.
+    function _requireCommittedOutput(
+        bytes32 root,
+        uint256 nTrees,
+        uint256 index,
+        int256 value,
+        bytes32[] calldata proof
+    ) private pure {
+        uint256 depth = proof.length;
+        require(
+            depth > 0 && depth <= 8 && (1 << depth) >= nTrees && (1 << (depth - 1)) < nTrees,
+            "DisputeGame: invalid partial sum proof"
+        );
+
+        bytes32 node = keccak256(abi.encode(index, value));
+        for (uint256 i = 0; i < depth; i++) {
+            node = (index >> i) & 1 == 0
+                ? keccak256(abi.encodePacked(node, proof[i]))
+                : keccak256(abi.encodePacked(proof[i], node));
+        }
+        require(node == root, "DisputeGame: invalid partial sum proof");
+    }
+
     function _resolve(uint256 disputeId, Dispute storage d, address winner, string memory reason) private {
         d.state = winner == d.challenger ? GameState.RESOLVED_CHALLENGER_WINS : GameState.RESOLVED_ORACLE_WINS;
 
@@ -313,6 +359,10 @@ contract DisputeGame {
         // entry points and the balances must not be spendable twice.
         d.challengerBond = 0;
         d.oracleBond = 0;
+
+        if (d.kind == DisputeKind.PROVIDER && winner != d.challenger) {
+            blocking[keccak256(abi.encode(d.roundId, d.evalTraceMerkleRoot))]--;
+        }
 
         // Half the loser's bond rewards the winner; the rest is booked to the
         // treasury rather than left stranded in this contract's balance.

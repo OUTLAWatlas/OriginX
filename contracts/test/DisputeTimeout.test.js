@@ -12,7 +12,8 @@ const ROUND_DURATION = 2 * 24 * 3600;
 // about walking away costing you the game.
 describe("DisputeGame timeouts and treasury", function () {
   async function deploy() {
-    const [operator, challenger, oracle, treasury] = await ethers.getSigners();
+    const [operator, challenger, , treasury] = await ethers.getSigners();
+    const oracle = operator;
     const modelRegistry = await (await ethers.getContractFactory("ModelRegistry")).deploy(operator.address);
     const disputeGame = await (
       await ethers.getContractFactory("DisputeGame")
@@ -32,7 +33,7 @@ describe("DisputeGame timeouts and treasury", function () {
   }
 
   it("refunds the challenger when the oracle never responds", async function () {
-    const { challenger, disputeGame, evalRoot } = await deploy();
+    const { challenger, treasury, disputeGame, evalRoot } = await deploy();
     await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND });
 
     await expect(disputeGame.resolveTimeout(1)).to.be.revertedWith("DisputeGame: not timed out yet");
@@ -40,7 +41,7 @@ describe("DisputeGame timeouts and treasury", function () {
     await time.increase(ROUND_DURATION + 1);
     const before = await ethers.provider.getBalance(challenger.address);
     // Settled by a third party, so the challenger's own gas does not muddy the figure.
-    await expect(disputeGame.resolveTimeout(1))
+    await expect(disputeGame.connect(treasury).resolveTimeout(1))
       .to.emit(disputeGame, "DisputeResolved")
       .withArgs(1, challenger.address, "oracle never responded");
 
@@ -51,7 +52,7 @@ describe("DisputeGame timeouts and treasury", function () {
   });
 
   it("gives the game to the oracle when the challenger abandons mid-bisection", async function () {
-    const { challenger, oracle, disputeGame, evalRoot } = await deploy();
+    const { challenger, oracle, treasury, disputeGame, evalRoot } = await deploy();
     await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND });
     await disputeGame.connect(oracle).respondToDispute(1, { value: MIN_BOND });
 
@@ -60,7 +61,8 @@ describe("DisputeGame timeouts and treasury", function () {
 
     await time.increase(ROUND_DURATION + 1);
     const before = await ethers.provider.getBalance(oracle.address);
-    await expect(disputeGame.resolveTimeout(1))
+    // Settled by a third party, so the oracle's own gas does not muddy the figure.
+    await expect(disputeGame.connect(treasury).resolveTimeout(1))
       .to.emit(disputeGame, "DisputeResolved")
       .withArgs(1, oracle.address, "opponent abandoned the game");
 

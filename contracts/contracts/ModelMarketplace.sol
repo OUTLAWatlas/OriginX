@@ -32,6 +32,11 @@ contract ModelMarketplace {
 
     uint256 public constant PURCHASE_HOLD = 2 days;
     uint256 public constant TOTAL_BPS = 10_000;
+    /// @notice How long a published result can be disputed before it may lock.
+    uint256 public constant CHALLENGE_WINDOW = 2 days;
+
+    mapping(uint256 => bytes32) public proposedRoot;
+    mapping(uint256 => uint256) public proposedAt;
 
     mapping(uint256 => bool) public roundLocked;
     /// @notice The evaluation trace each round's split was computed from. This is
@@ -46,6 +51,7 @@ contract ModelMarketplace {
 
     mapping(address => uint256) public claimable;
 
+    event ResultProposed(uint256 indexed roundId, bytes32 evalTraceRoot, uint256 lockableAt);
     event SharesPosted(uint256 indexed roundId, uint256 nContributors);
     event AccessPurchased(uint256 indexed purchaseId, uint256 indexed roundId, address indexed buyer, uint256 amount);
     event PurchaseDisputed(uint256 indexed purchaseId, uint256 indexed disputeId);
@@ -57,6 +63,19 @@ contract ModelMarketplace {
         paymentToken = IERC20(_paymentToken);
         disputeGame = DisputeGame(_disputeGame);
         operator = _operator;
+    }
+
+    /// @notice Publishes a round's evaluation trace and starts its challenge
+    /// window. Proposing again (after recomputing) restarts the window.
+    function proposeResult(uint256 roundId, bytes32 evalTraceRoot) external {
+        require(msg.sender == operator, "ModelMarketplace: not operator");
+        require(!roundLocked[roundId], "ModelMarketplace: already locked");
+        require(evalTraceRoot != bytes32(0), "ModelMarketplace: missing evaluation trace root");
+
+        proposedRoot[roundId] = evalTraceRoot;
+        proposedAt[roundId] = block.timestamp;
+
+        emit ResultProposed(roundId, evalTraceRoot, block.timestamp + CHALLENGE_WINDOW);
     }
 
     /// @dev Operator posts the oracle-computed, already-dispute-resolved split once
@@ -72,6 +91,11 @@ contract ModelMarketplace {
         require(!roundLocked[roundId], "ModelMarketplace: already locked");
         require(contributors.length == bps.length && contributors.length > 0, "ModelMarketplace: length mismatch");
         require(evalTraceRoot != bytes32(0), "ModelMarketplace: missing evaluation trace root");
+        require(proposedRoot[roundId] == evalTraceRoot, "ModelMarketplace: result was not proposed");
+        require(
+            block.timestamp >= proposedAt[roundId] + CHALLENGE_WINDOW, "ModelMarketplace: challenge window still open"
+        );
+        require(!disputeGame.isBlocked(roundId, evalTraceRoot), "ModelMarketplace: result is disputed");
 
         uint256 total;
         for (uint256 i = 0; i < contributors.length; i++) {

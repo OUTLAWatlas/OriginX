@@ -87,9 +87,9 @@ def test_eval_trace_and_partial_sum_trees_are_provable():
     ps_proof = partial_sum_proof(values, 1)
     leaf2 = tree_leaf(1, values[1])
     computed2 = leaf2
-    for sibling in ps_proof:
-        lo, hi = (computed2, sibling) if computed2 <= sibling else (sibling, computed2)
-        computed2 = Web3.keccak(lo + hi)
+    for level, sibling in enumerate(ps_proof):
+        pair = sibling + computed2 if (1 >> level) & 1 else computed2 + sibling
+        computed2 = Web3.keccak(pair)
     assert computed2 == ps_root
 
 

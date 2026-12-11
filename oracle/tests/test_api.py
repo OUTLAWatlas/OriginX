@@ -100,7 +100,10 @@ def test_full_dispute_proof_flow_over_http():
     assert resp.status_code == 200
     psp = resp.json()
     ps_leaf = Web3.keccak(encode(["uint256", "int256"], [0, psp["partial_sum"]]))
-    assert _verify_proof(ps_leaf, [_h(p) for p in psp["merkle_proof"]], ps_root)
+    node = ps_leaf
+    for sibling in psp["merkle_proof"]:  # ordered pairs; index 0 is always the left child
+        node = Web3.keccak(node + _h(sibling))
+    assert node == ps_root
 
     # 6. tree-params verifies against the model root
     resp = client.get(f"/dispute/rounds/{round_id}/tree-params/0")

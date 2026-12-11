@@ -26,7 +26,8 @@ const DEV_RPC_URL = "http://127.0.0.1:8545";
 // a single-wallet browser cannot play it alone; this demo holds both keys to
 // show the mechanism. On a real network each side brings its own wallet.
 const CHALLENGER_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
-const ORACLE_KEY = "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a";
+// Account #0, the deployment's operator: the only address allowed to answer.
+const ORACLE_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 
 // Any point works for the demo: the dispute is about whether the oracle's
 // claimed traversal of one tree matches what the chain computes, not about
@@ -97,9 +98,8 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
       // dispute cannot finish. Better to say so up front than to let someone
       // bisect their way into a dead end.
       const registry = new Contract(ADDRESSES.ModelRegistry, modelRegistryAbi, asChallenger.runner);
-      const locked: boolean = await registry.modelLocked();
-      const m = await registry.model();
-      setModelOnChain({ locked, nTrees: Number(m.nTrees), root: m.merkleRoot });
+      const m = await registry.models(roundId);
+      setModelOnChain({ locked: m.committed, nTrees: Number(m.nTrees), root: m.merkleRoot });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not read dispute state");
     } finally {
@@ -272,26 +272,35 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
               {busy ? "Working…" : `Bisect trace [${dispute.l1Lo}, ${dispute.l1Hi})`}
             </button>
           ) : dispute.state === "awaiting_partial_sums" ? (
-            <button
-              disabled={busy !== null}
-              onClick={() =>
-                step("committing", async () => {
-                  const c = await commitTreeOutputs(games().asOracle, roundId, dispute.id, VALIDATION_POINT);
-                  setCommitment(c);
-                  return `Oracle committed ${c.tree_outputs.length} per-tree outputs.`;
-                })
-              }
-              className="border border-ink px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-ground disabled:opacity-50"
-            >
-              {busy ? "Working…" : "Commit per-tree outputs"}
-            </button>
+            <>
+              {[true, false].map((honest) => (
+                <button
+                  key={String(honest)}
+                  disabled={busy !== null}
+                  onClick={() =>
+                    step("committing", async () => {
+                      const c = await commitTreeOutputs(games().asOracle, roundId, dispute.id, VALIDATION_POINT, honest);
+                      setCommitment(c);
+                      return `Oracle committed ${c.tree_outputs.length} per-tree outputs${honest ? "" : ", one of them FALSE"}.`;
+                    })
+                  }
+                  className={
+                    honest
+                      ? "border border-ink px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-ground disabled:opacity-50"
+                      : "border border-tag bg-tag px-4 py-2 text-sm font-medium text-ground transition-opacity hover:opacity-90 disabled:opacity-50"
+                  }
+                >
+                  {busy ? "Working…" : honest ? "Commit honest outputs" : "Commit a lie instead"}
+                </button>
+              ))}
+            </>
           ) : dispute.state === "bisecting_trees" ? (
             <button
-              disabled={busy !== null}
+              disabled={busy !== null || !commitment}
               onClick={() =>
                 step("bisecting", async () => {
                   const mid = Math.floor((dispute.l2Lo + dispute.l2Hi) / 2);
-                  await bisectTrees(games().asChallenger, roundId, dispute, false);
+                  await bisectTrees(games().asChallenger, commitment!, dispute, false);
                   return `Level 2: contested the right half at tree ${mid}.`;
                 })
               }
@@ -300,32 +309,18 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
               {busy ? "Working…" : `Bisect trees [${dispute.l2Lo}, ${dispute.l2Hi})`}
             </button>
           ) : (
-            <>
-              <button
-                disabled={busy !== null || !commitment}
-                onClick={() =>
-                  step("proving", async () => {
-                    await submitTreeProof(games().asOracle, roundId, dispute, commitment!, true);
-                    return `Oracle submitted its real output for tree ${dispute.isolatedTreeIdx}.`;
-                  })
-                }
-                className="border border-ink px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-ground disabled:opacity-50"
-              >
-                {busy ? "Working…" : "Submit the honest output"}
-              </button>
-              <button
-                disabled={busy !== null || !commitment}
-                onClick={() =>
-                  step("proving", async () => {
-                    await submitTreeProof(games().asOracle, roundId, dispute, commitment!, false);
-                    return `Oracle submitted a FALSE output for tree ${dispute.isolatedTreeIdx}.`;
-                  })
-                }
-                className="border border-tag bg-tag px-4 py-2 text-sm font-medium text-ground transition-opacity hover:opacity-90 disabled:opacity-50"
-              >
-                {busy ? "Working…" : "Submit a lie instead"}
-              </button>
-            </>
+            <button
+              disabled={busy !== null || !commitment}
+              onClick={() =>
+                step("proving", async () => {
+                  await submitTreeProof(games().asOracle, roundId, dispute, commitment!);
+                  return `Oracle proved its committed output for tree ${dispute.isolatedTreeIdx}.`;
+                })
+              }
+              className="border border-ink px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-ground disabled:opacity-50"
+            >
+              {busy ? "Working…" : "Replay the tree on-chain"}
+            </button>
           )}
         </div>
         {dispute && !resolved && (
@@ -347,8 +342,8 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
 
         {dispute?.state === "awaiting_tree_proof" && (
           <p className="mt-3 text-xs leading-relaxed text-ink-soft">
-            Tree {dispute.isolatedTreeIdx} is isolated. The chain will replay it and compare against whatever the
-            oracle claims, so submitting a lie here is caught by execution, not by trust.
+            Tree {dispute.isolatedTreeIdx} is isolated. The chain will replay it and compare against what the
+            oracle committed, so a lie is caught by execution, not by trust.
           </p>
         )}
       </section>

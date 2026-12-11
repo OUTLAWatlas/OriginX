@@ -28,18 +28,20 @@ function keccakPair(a, b) {
   return ethers.keccak256(ethers.concat([x, y]));
 }
 
-function merkleRoot(leaves) {
+const orderedPair = (a, b) => ethers.keccak256(ethers.concat([a, b]));
+
+function merkleRoot(leaves, pair = keccakPair) {
   let layer = [...leaves];
   while (layer.length & (layer.length - 1)) layer.push(layer[layer.length - 1]);
   while (layer.length > 1) {
     const next = [];
-    for (let i = 0; i < layer.length; i += 2) next.push(keccakPair(layer[i], layer[i + 1]));
+    for (let i = 0; i < layer.length; i += 2) next.push(pair(layer[i], layer[i + 1]));
     layer = next;
   }
   return layer[0];
 }
 
-function merkleProof(leaves, index) {
+function merkleProof(leaves, index, pair = keccakPair) {
   let layer = [...leaves];
   while (layer.length & (layer.length - 1)) layer.push(layer[layer.length - 1]);
   const proof = [];
@@ -47,7 +49,7 @@ function merkleProof(leaves, index) {
   while (layer.length > 1) {
     proof.push(layer[idx ^ 1]);
     const next = [];
-    for (let i = 0; i < layer.length; i += 2) next.push(keccakPair(layer[i], layer[i + 1]));
+    for (let i = 0; i < layer.length; i += 2) next.push(pair(layer[i], layer[i + 1]));
     layer = next;
     idx = Math.floor(idx / 2);
   }
@@ -61,7 +63,8 @@ async function gasOf(txPromise) {
 
 // One full dispute, bisected all the way down to the single on-chain traversal.
 async function runDispute(traceSteps, nTrees) {
-  const [operator, challenger, oracle] = await ethers.getSigners();
+  const [operator, challenger] = await ethers.getSigners();
+  const oracle = operator;
 
   const modelRegistry = await (await ethers.getContractFactory("ModelRegistry")).deploy(operator.address);
   const disputeGame = await (await ethers.getContractFactory("DisputeGame")).deploy(
@@ -106,9 +109,9 @@ async function runDispute(traceSteps, nTrees) {
   }
 
   const l2Leaves = Array.from({ length: nTrees }, (_, i) =>
-    ethers.keccak256(abiCoder.encode(["uint256", "int256"], [i, i]))
+    ethers.keccak256(abiCoder.encode(["uint256", "int256"], [i, 10000 + i * 100]))
   );
-  const partialSumRoot = merkleRoot(l2Leaves);
+  const partialSumRoot = merkleRoot(l2Leaves, orderedPair);
   gas.commitL2 = await gasOf(disputeGame.connect(oracle).commitL2(id, partialSumRoot, inputXHash));
 
   // Level 2: contest the right half, converging on the last tree index.
@@ -117,7 +120,7 @@ async function runDispute(traceSteps, nTrees) {
   while (hi2 - lo2 > 1) {
     const mid = Math.floor((lo2 + hi2) / 2);
     gas.bisectL2.push(
-      await gasOf(disputeGame.connect(challenger).bisectL2(id, mid, mid, merkleProof(l2Leaves, mid), false))
+      await gasOf(disputeGame.connect(challenger).bisectL2(id, mid, 10000 + mid * 100, merkleProof(l2Leaves, mid, orderedPair), false))
     );
     lo2 = mid;
   }
@@ -126,7 +129,14 @@ async function runDispute(traceSteps, nTrees) {
   gas.submitTreeProof = await gasOf(
     disputeGame
       .connect(oracle)
-      .submitTreeProof(id, trees[isolated], merkleProof(modelLeaves, isolated), inputX, 10000 + isolated * 100)
+      .submitTreeProof(
+        id,
+        trees[isolated],
+        merkleProof(modelLeaves, isolated),
+        inputX,
+        10000 + isolated * 100,
+        merkleProof(l2Leaves, isolated, orderedPair)
+      )
   );
 
   const sum = (xs) => xs.reduce((a, b) => a + b, 0);
