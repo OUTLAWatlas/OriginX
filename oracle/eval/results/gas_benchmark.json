@@ -7,21 +7,21 @@
       "l1_rounds": 3,
       "l2_rounds": 1,
       "gas": {
-        "initiate": 159126,
-        "respond": 92981,
+        "initiate": 209293,
+        "respond": 96220,
         "bisect_l1_each": [
-          46586,
-          46590,
-          49317
+          46618,
+          46622,
+          49352
         ],
-        "bisect_l1_total": 142493,
-        "commit_l2": 112206,
+        "bisect_l1_total": 142592,
+        "commit_l2": 114605,
         "bisect_l2_each": [
-          86739
+          98705
         ],
-        "bisect_l2_total": 86739,
-        "submit_tree_proof": 66452,
-        "total_round_trip": 659997
+        "bisect_l2_total": 98705,
+        "submit_tree_proof": 94146,
+        "total_round_trip": 755561
       }
     },
     {
@@ -30,26 +30,26 @@
       "l1_rounds": 6,
       "l2_rounds": 3,
       "gas": {
-        "initiate": 159126,
-        "respond": 92981,
+        "initiate": 209293,
+        "respond": 96220,
         "bisect_l1_each": [
-          49017,
-          49045,
-          49017,
-          49017,
-          49021,
-          51748
+          49049,
+          49077,
+          49049,
+          49049,
+          49053,
+          51783
         ],
-        "bisect_l1_total": 296865,
-        "commit_l2": 112218,
+        "bisect_l1_total": 297060,
+        "commit_l2": 114605,
         "bisect_l2_each": [
-          63479,
-          46395,
-          71265
+          75727,
+          58654,
+          83525
         ],
-        "bisect_l2_total": 181139,
-        "submit_tree_proof": 68063,
-        "total_round_trip": 910392
+        "bisect_l2_total": 217906,
+        "submit_tree_proof": 97678,
+        "total_round_trip": 1032762
       }
     },
     {
@@ -58,31 +58,31 @@
       "l1_rounds": 9,
       "l2_rounds": 5,
       "gas": {
-        "initiate": 159126,
-        "respond": 92981,
+        "initiate": 209293,
+        "respond": 96220,
         "bisect_l1_each": [
-          51456,
-          51408,
-          51456,
-          51456,
-          51484,
-          51456,
-          51456,
-          51460,
-          54187
+          51488,
+          51440,
+          51488,
+          51488,
+          51516,
+          51488,
+          51488,
+          51492,
+          54222
         ],
-        "bisect_l1_total": 465819,
-        "commit_l2": 112218,
+        "bisect_l1_total": 466110,
+        "commit_l2": 114605,
         "bisect_l2_each": [
-          65105,
-          48021,
-          48037,
-          48053,
-          72891
+          77606,
+          60545,
+          60548,
+          60575,
+          85446
         ],
-        "bisect_l2_total": 282107,
-        "submit_tree_proof": 69689,
-        "total_round_trip": 1181940
+        "bisect_l2_total": 344720,
+        "submit_tree_proof": 101213,
+        "total_round_trip": 1332161
       }
     },
     {
@@ -91,36 +91,36 @@
       "l1_rounds": 12,
       "l2_rounds": 7,
       "gas": {
-        "initiate": 159126,
-        "respond": 92981,
+        "initiate": 209293,
+        "respond": 96220,
         "bisect_l1_each": [
-          53879,
+          53911,
+          53971,
+          53935,
+          53911,
+          53863,
+          53911,
+          53911,
           53939,
-          53903,
-          53879,
-          53831,
-          53879,
-          53879,
-          53907,
-          53879,
-          53879,
-          53883,
-          56610
+          53911,
+          53911,
+          53915,
+          56645
         ],
-        "bisect_l1_total": 649347,
-        "commit_l2": 112218,
+        "bisect_l1_total": 649734,
+        "commit_l2": 114593,
         "bisect_l2_each": [
-          66751,
-          49631,
-          49663,
-          49655,
-          49655,
-          49699,
-          74537
+          79521,
+          62436,
+          62439,
+          62466,
+          62469,
+          62484,
+          87354
         ],
-        "bisect_l2_total": 389591,
-        "submit_tree_proof": 71303,
-        "total_round_trip": 1474566
+        "bisect_l2_total": 479169,
+        "submit_tree_proof": 104737,
+        "total_round_trip": 1653746
       }
     },
     {
@@ -129,40 +129,40 @@
       "l1_rounds": 15,
       "l2_rounds": 8,
       "gas": {
-        "initiate": 159126,
-        "respond": 92981,
+        "initiate": 209293,
+        "respond": 96220,
         "bisect_l1_each": [
+          57196,
+          57160,
+          57200,
+          57156,
+          57176,
+          57160,
+          57136,
           57164,
+          57112,
+          57152,
           57128,
           57168,
-          57124,
+          57140,
           57144,
-          57128,
-          57104,
-          57132,
-          57080,
-          57120,
-          57096,
-          57136,
-          57108,
-          57112,
-          59839
+          59874
         ],
-        "bisect_l1_total": 859583,
-        "commit_l2": 112218,
+        "bisect_l1_total": 860066,
+        "commit_l2": 114605,
         "bisect_l2_each": [
-          67568,
-          50484,
-          50456,
-          50412,
-          50416,
-          50440,
-          50424,
-          75294
+          80499,
+          63384,
+          63372,
+          63360,
+          63360,
+          63375,
+          63360,
+          88231
         ],
-        "bisect_l2_total": 445494,
-        "submit_tree_proof": 72128,
-        "total_round_trip": 1741530
+        "bisect_l2_total": 548941,
+        "submit_tree_proof": 106463,
+        "total_round_trip": 1935588
       }
     }
   ]
