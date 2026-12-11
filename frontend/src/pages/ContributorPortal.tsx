@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import type { Contract } from "ethers";
+import { formatEther, type Contract } from "ethers";
 
 import { RegisterDatasetForm } from "../components/RegisterDatasetForm";
 import { Tag } from "../components/Tag";
 import type { CustodyStep } from "../components/CustodyChain";
 import { getRoundStatus } from "../lib/api";
-import { fetchContributorInfo } from "../lib/onchain";
+import { fetchContributorInfo, withdrawStake, type ContributorInfo } from "../lib/onchain";
 
 interface ContributorPortalProps {
   roundId: number;
@@ -20,6 +20,8 @@ export function ContributorPortal({ roundId, address, contributorRegistry, onOpe
   const [registered, setRegistered] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [stake, setStake] = useState<ContributorInfo | null>(null);
+  const [withdrawing, setWithdrawing] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -45,6 +47,7 @@ export function ContributorPortal({ roundId, address, contributorRegistry, onOpe
         return fetchContributorInfo(contributorRegistry, roundId, address).then((info) => {
           if (!cancelled) {
             setRegistered(info.isRegistered);
+            setStake(info);
             setLoading(false);
           }
         });
@@ -63,7 +66,10 @@ export function ContributorPortal({ roundId, address, contributorRegistry, onOpe
   const listSteps: CustodyStep[] = [
     { key: "screened", label: "Screened", status: "done" },
     { key: "staked", label: "Staked & registered", status: "done" },
+    { key: "admitted", label: "Admitted on-chain", status: stake?.isAdmitted ? "done" : "pending" },
   ];
+
+  const locked = stake?.withdrawableAtMs === null || (stake?.withdrawableAtMs ?? 0) > Date.now();
 
   return (
     <div>
@@ -91,8 +97,49 @@ export function ContributorPortal({ roundId, address, contributorRegistry, onOpe
           </button>
         </div>
       ) : registered ? (
-        <div className="border border-rule">
-          <Tag tagNumber={roundId} title={`Dataset instrument, round ${roundId}`} steps={listSteps} onSelect={onOpenTag} />
+        <div className="flex flex-col gap-4">
+          <div className="border border-rule">
+            <Tag tagNumber={roundId} title={`Dataset instrument, round ${roundId}`} steps={listSteps} onSelect={onOpenTag} />
+          </div>
+
+          {/* The stake is a bond against the data, not a fee: it comes back. */}
+          <div className="border border-rule bg-ground-raised px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-sm text-ink">
+                  Stake:{" "}
+                  <span className="tabular">{formatEther(stake?.stakedAmount ?? 0n)} ETH</span>
+                </p>
+                <p className="mt-0.5 text-xs leading-snug text-ink-soft">
+                  {(stake?.stakedAmount ?? 0n) === 0n
+                    ? "Already withdrawn. Your registration stands: it is what carry-forward rests on."
+                    : stake?.withdrawableAtMs === null
+                      ? "Locked until registration closes and the lock period passes."
+                      : locked
+                        ? `Unlocks ${new Date(stake!.withdrawableAtMs!).toLocaleString()}.`
+                        : "The lock has passed; this returns your stake and keeps your registration."}
+                </p>
+              </div>
+              <button
+                disabled={withdrawing || locked || (stake?.stakedAmount ?? 0n) === 0n}
+                onClick={async () => {
+                  setWithdrawing(true);
+                  setError(null);
+                  try {
+                    await withdrawStake(contributorRegistry, roundId);
+                    setRefreshKey((k) => k + 1);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : "Could not withdraw the stake");
+                  } finally {
+                    setWithdrawing(false);
+                  }
+                }}
+                className="shrink-0 rounded-sm border border-ink px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-ink hover:text-ground disabled:opacity-40"
+              >
+                {withdrawing ? "Withdrawing…" : "Withdraw stake"}
+              </button>
+            </div>
+          </div>
         </div>
       ) : (
         <RegisterDatasetForm

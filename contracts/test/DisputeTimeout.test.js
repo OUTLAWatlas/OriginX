@@ -1,9 +1,8 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
-const { buildRound, player } = require("./helpers/dispute");
+const { MIN_BOND, setupRound, player } = require("./helpers/dispute");
 
-const MIN_BOND = ethers.parseEther("0.01");
 const ROUND_DURATION = 2 * 24 * 3600;
 
 // Without a timeout path the deadline only blocks progress: an oracle certain
@@ -11,25 +10,14 @@ const ROUND_DURATION = 2 * 24 * 3600;
 // about walking away costing you the game.
 describe("DisputeGame timeouts and treasury", function () {
   async function deploy() {
-    const [operator, challenger, , treasury] = await ethers.getSigners();
-    const oracle = operator;
-    const modelRegistry = await (await ethers.getContractFactory("ModelRegistry")).deploy(operator.address);
-    const disputeGame = await (
-      await ethers.getContractFactory("DisputeGame")
-    ).deploy(await modelRegistry.getAddress(), treasury.address);
-
-    // initiateDispute requires the round's validation set to be committed, so
-    // that a round without one fails up front instead of stranding a dispute.
-    const round = buildRound();
-    await modelRegistry.connect(operator).commitValidationSet(1, round.validationHash);
-    const game = player(disputeGame, round, challenger, oracle);
-
-    return { operator, challenger, oracle, treasury, modelRegistry, disputeGame, game, evalRoot: round.traceRoot };
+    const treasury = (await ethers.getSigners())[10];
+    const r = await setupRound({ treasury: treasury.address });
+    return { ...r, oracle: r.operator, treasury, game: player(r) };
   }
 
   it("refunds the challenger when the oracle never responds", async function () {
-    const { challenger, treasury, disputeGame, evalRoot } = await deploy();
-    await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND });
+    const { challenger, treasury, disputeGame, game } = await deploy();
+    await game.open();
 
     await expect(disputeGame.resolveTimeout(1)).to.be.revertedWith("DisputeGame: not timed out yet");
 
@@ -47,9 +35,9 @@ describe("DisputeGame timeouts and treasury", function () {
   });
 
   it("gives the game to the oracle when the challenger abandons mid-bisection", async function () {
-    const { challenger, oracle, treasury, disputeGame, evalRoot } = await deploy();
-    await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND });
-    await disputeGame.connect(oracle).respondToDispute(1, { value: MIN_BOND });
+    const { challenger, oracle, treasury, disputeGame, game } = await deploy();
+    await game.open();
+    await game.respond();
 
     // L1_BISECTING waits on the challenger, who now walks away.
     expect(await disputeGame.awaitedParty(1)).to.equal(challenger.address);
@@ -68,7 +56,7 @@ describe("DisputeGame timeouts and treasury", function () {
 
   it("gives the game to the challenger when the oracle abandons after converging", async function () {
     const { challenger, oracle, disputeGame, game } = await deploy();
-    await game.toReveal();
+    await game.toReveal(0);
 
     // AWAITING_STEP_REVEAL waits on the oracle, which stops answering.
     expect(await disputeGame.awaitedParty(1)).to.equal(oracle.address);
@@ -80,8 +68,8 @@ describe("DisputeGame timeouts and treasury", function () {
   });
 
   it("refuses to resolve a dispute that already finished", async function () {
-    const { challenger, disputeGame, evalRoot } = await deploy();
-    await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND });
+    const { disputeGame, game } = await deploy();
+    await game.open();
     await time.increase(ROUND_DURATION + 1);
     await disputeGame.resolveTimeout(1);
 
@@ -94,9 +82,9 @@ describe("DisputeGame timeouts and treasury", function () {
   });
 
   it("lets only the treasury sweep the slashed remainder", async function () {
-    const { challenger, oracle, treasury, disputeGame, evalRoot } = await deploy();
-    await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND });
-    await disputeGame.connect(oracle).respondToDispute(1, { value: MIN_BOND });
+    const { challenger, treasury, disputeGame, game } = await deploy();
+    await game.open();
+    await game.respond();
     await time.increase(ROUND_DURATION + 1);
     await disputeGame.resolveTimeout(1);
 
@@ -117,9 +105,9 @@ describe("DisputeGame timeouts and treasury", function () {
   });
 
   it("does not let a resolved dispute pay its bonds out twice", async function () {
-    const { challenger, oracle, disputeGame, evalRoot } = await deploy();
-    await disputeGame.connect(challenger).initiateDispute(1, evalRoot, 4, 0, { value: MIN_BOND });
-    await disputeGame.connect(oracle).respondToDispute(1, { value: MIN_BOND });
+    const { disputeGame, game } = await deploy();
+    await game.open();
+    await game.respond();
     await time.increase(ROUND_DURATION + 1);
     await disputeGame.resolveTimeout(1);
 

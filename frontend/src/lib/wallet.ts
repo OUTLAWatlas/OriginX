@@ -1,16 +1,13 @@
 import { BrowserProvider, JsonRpcProvider, Wallet, type Eip1193Provider } from "ethers";
 
+import { CHAIN_ID } from "./contracts";
+import { demoKey, RPC_URL } from "./env";
+
 declare global {
   interface Window {
     ethereum?: Eip1193Provider;
   }
 }
-
-const DEV_RPC_URL = "http://127.0.0.1:8545";
-// Hardhat's well-known local-only test account #1 -- public by design, never
-// holds real funds. Used only when no wallet extension is present and only
-// in dev builds, so this environment can exercise the flow end-to-end.
-const DEV_FALLBACK_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 
 export interface ConnectedWallet {
   provider: BrowserProvider | JsonRpcProvider;
@@ -23,18 +20,29 @@ export async function connectWallet(): Promise<ConnectedWallet> {
   if (window.ethereum) {
     const provider = new BrowserProvider(window.ethereum);
     await provider.send("eth_requestAccounts", []);
+    // Otherwise every later call fails as a missing contract, which reads as a
+    // broken deployment rather than the wrong network.
+    const { chainId } = await provider.getNetwork();
+    if (Number(chainId) !== Number(CHAIN_ID)) {
+      throw new Error(
+        `Wrong network: this portal is deployed on chain ${CHAIN_ID}, your wallet is on ${chainId}. Switch networks and reconnect.`,
+      );
+    }
     const signer = await provider.getSigner();
     return { provider, signer, address: await signer.getAddress(), isDevFallback: false };
   }
 
-  if (import.meta.env.DEV) {
+  // Only when no wallet extension is present, and only with a key this build
+  // is allowed to hold -- see lib/env.ts.
+  const fallback = demoKey("challenger");
+  if (fallback) {
     // ethers caches RPC reads for 250ms, including the account nonce. Against a
     // local chain that mines instantly, two transactions sent back to back (an
     // ERC20 approve then the call that spends it) both get the cached nonce and
     // the second reverts as NONCE_EXPIRED. Nothing is gained by caching reads
     // from a node on localhost, so switch it off.
-    const provider = new JsonRpcProvider(DEV_RPC_URL, undefined, { cacheTimeout: -1 });
-    const signer = new Wallet(DEV_FALLBACK_KEY, provider);
+    const provider = new JsonRpcProvider(RPC_URL, undefined, { cacheTimeout: -1 });
+    const signer = new Wallet(fallback, provider);
     return { provider, signer, address: await signer.getAddress(), isDevFallback: true };
   }
 

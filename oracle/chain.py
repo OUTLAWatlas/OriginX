@@ -85,6 +85,29 @@ def is_registered(round_id: int, address: str, dataset_hash: bytes) -> bool:
     return registered_at > 0 and committed_hash == dataset_hash
 
 
+def round_contributors(round_id: int) -> List[str]:
+    """The round's admitted contributors, in the order the chain holds them.
+
+    That order is not cosmetic: ModelMarketplace pairs the i-th committed
+    marginal total with the i-th address in this list, and DisputeGame derives
+    each trace step's contributor from an index into it. Valuing them in any
+    other order would pay the wrong people.
+    """
+    registry = _contract("ContributorRegistry")
+    count = registry.functions.contributorCount(round_id).call()
+    return [registry.functions.contributorList(round_id, i).call() for i in range(count)]
+
+
+def is_admitted(round_id: int, address: str, dataset_hash: bytes) -> bool:
+    """Whether `address` staked on exactly this dataset and cleared the on-chain
+    quality gate for this round. A withdrawn stake still counts: the
+    registration record is permanent."""
+    info = _contract("ContributorRegistry").functions.contributors(round_id, address).call()
+    # Field order mirrors ContributorRegistry.ContributorInfo.
+    committed_hash, registered_at, admission_root = info[0], info[3], info[5]
+    return registered_at > 0 and committed_hash == dataset_hash and admission_root != b"\x00" * 32
+
+
 def won_disputes_against(eval_trace_root: bytes, kind: Optional[int] = None) -> List[int]:
     """Dispute ids that a challenger WON against this round's evaluation trace.
 

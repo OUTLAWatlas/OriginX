@@ -114,15 +114,16 @@ not the full cumulative history.
 `DisputeGame`'s actual bisection machinery (Level 1 eval-trace bisection → Level 2
 partial-sum bisection → one on-chain tree traversal) is unchanged and shared by both
 kinds — it's already agnostic to *why* something is being disputed, only *whether a
-specific claimed value is correct*. Add a `DisputeKind` tag and branch the remedy:
+specific claimed value is correct*. A `DisputeKind` tag branches the remedy:
 
-| | **Provider dispute** | **Buyer dispute** |
-|---|---|---|
-| Claim | "my locked score/share is too low" | "I paid for a share that was too high" |
-| Raised during | the round's challenge window, before `shareBps` locks (§4) | a purchase's hold window, before that purchase releases (§5) |
-| Resolution mechanism | same bisection + tree-proof proof, unchanged | same bisection + tree-proof proof, unchanged |
-| Remedy on challenger win | the round is invalidated: shares cannot lock until it is recomputed and re-posted | that specific purchase refunds instead of releasing |
-| Remedy on oracle win | challenger's bond slashed (as today) | challenger's bond slashed (as today) |
+| | **Provider dispute** | **Buyer dispute** | **Shares dispute** |
+|---|---|---|---|
+| Claim | "my locked score/share is too low" | "I paid for a share that was too high" | "this contributor's payout total is wrong" |
+| Raised during | the round's challenge window, before `shareBps` locks (§4) | a purchase's hold window, before that purchase releases (§5) | the round's challenge window |
+| What is bisected | the evaluation trace, then the model's trees | the same | the permutations, then one marginal |
+| Terminal check | replay one tree on-chain | the same | one marginal against the two trace steps it is the difference of |
+| Remedy on challenger win | the round is invalidated: shares cannot lock until it is recomputed and re-posted | that specific purchase refunds instead of releasing | the round is invalidated, as for a provider dispute |
+| Remedy on oracle win | challenger's bond slashed (as today) | challenger's bond slashed (as today) | challenger's bond slashed |
 
 No new verification logic — only new bookkeeping for which remedy a resolved dispute
 triggers, applied by the oracle (provider case, before posting `shareBps`) or the
@@ -152,16 +153,36 @@ validation set (input hashes and labels) is committed once on `ModelRegistry`.
    commits the model's running total after each tree, ending at the claimed prediction.
 4. **Bisect** the trees and replay the one contested tree on-chain.
 
+A step is bound to its place in the computation, not merely to the trace: `revealStep`
+recomputes the round's permutation from the seed `ContributorRegistry` revealed, and
+rejects a step whose contributor is not the one that permutation puts at that position,
+or whose trace index is not `permutation * n + position`. The permutation is a keccak
+Fisher-Yates shuffle, implemented identically in Solidity, Python and JavaScript, so
+nobody has to be trusted for which coalitions were valued.
+
+A **shares dispute** covers the step from trace scores to money. The operator commits
+each contributor's summed marginal contribution to `ModelRegistry`, and
+`ModelMarketplace.derivedShares` apportions those totals to basis points on-chain
+(largest remainder, negatives clipped to zero) — the operator names no percentages at
+all. To dispute one total, the oracle commits that contributor's running marginal after
+each permutation, which must end at the committed total; the parties bisect to one
+permutation; and `proveMarginal` checks that one marginal against the difference of two
+committed trace steps' scores. It does **not** recompute those scores: a false score is
+a provider dispute, which is why the terminal check stays cheap.
+
 | Lie | Caught on-chain? |
 |---|---|
 | Score does not match the predictions | Yes, at the reveal |
 | Prediction does not match the committed model | Yes, at the tree replay |
+| Step is attributed to the wrong contributor or position | Yes, against the committed seed |
+| A contributor's payout total does not follow from the trace | Yes, by `proveMarginal` |
+| Shares do not follow from the totals | Cannot happen: the chain derives them |
 | Model is not what training on that coalition gives | **No.** The chain cannot retrain |
-| Shapley values or shares do not follow from the step scores | **No.** Recompute off-chain |
 
 Scores are integers on both sides (AUC x 1e6, floored; predictions are fixed-point
-sums of tree outputs). The validation set is capped at 256 points: the reveal costs
-about 0.9M gas at 100 points and 4.5M at 256.
+sums of tree outputs), and so are the marginal totals and the apportionment to basis
+points — nothing that decides money is computed in floating point. The validation set
+is capped at 256 points: the reveal costs about 0.9M gas at 100 points and 4.5M at 256.
 
 ## 8. Contract-level changes
 
@@ -246,6 +267,13 @@ the purchased round by id as well as by trace root.
   "real repo" model) — rejected in favor of round-scoped Shapley + carry-forward,
   which gets the same practical effect (good data doesn't need re-submission) without
   needing incremental/warm-start Shapley research.
-- On-chain enforcement of the LOO/standalone-quality gate (still oracle-side, as today
-  — PRODUCT.md already flags this as deferred).
-- Frontend for any of this — no buyer-facing or multi-contributor UI exists yet.
+- Recomputing the admission score on-chain. The quality bar itself is now enforced
+  there: `admitContributor` refuses a score below `QUALITY_BAR` and records the
+  one-step trace the score came from, so the model and predictions behind it are
+  committed. But the chain compares a number the operator attests to, and cannot
+  recompute it without the dataset. Checking it needs the data, off-chain.
+- Proving the committed model is the one trained on the registered data. Every
+  dispute above proves the oracle computed honestly *with the model it committed*.
+- A VRF for the round seed. It comes from a block hash `SEED_DELAY_BLOCKS` after
+  registration closes, and `rearmSeed` lets anyone re-arm it once that hash expires,
+  so stalling to grind a seed costs a block each time and cannot kill the round.

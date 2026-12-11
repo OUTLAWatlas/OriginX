@@ -22,6 +22,9 @@ from xgboost import XGBClassifier
 from shapley.tree_serializer import FIXED_POINT, build_model_tree, encode_input_x, evaluate_tree_fixed_point
 
 SCORE_SCALE = 1_000_000
+# V(empty coalition) x SCORE_SCALE: a model with no data is a coin flip. Must
+# match DisputeGame.EMPTY_SCORE and tmc_shapley's empty_value.
+EMPTY_SCORE = 500_000
 # DisputeGame.MAX_POINTS: scoring on-chain is quadratic in the set size.
 MAX_POINTS = 256
 # ModelRegistry.MAX_TREES / MAX_DEPTH.
@@ -125,4 +128,4 @@ class VerifiableUtility:
         return self.records[key]
 
     def __call__(self, indices: Sequence[int]) -> float:
-        return self.record(indices).score / SCORE_SCALE if indices else 0.5
+        return self.record(indices).score / SCORE_SCALE if indices else EMPTY_SCORE / SCORE_SCALE

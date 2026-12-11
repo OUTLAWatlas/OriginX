@@ -64,7 +64,11 @@ async function main() {
   console.log(`round ${ROUND_ID}: ${body.contributors.length} contributors, ${body.total_bps} bps total`);
   if (!body.chain_checked) console.warn("WARNING: dispute gate did not run (chain was unreachable)");
 
-  const tx = await marketplace.postShares(ROUND_ID, body.contributors, body.share_bps, status.eval_trace_root);
+  // The split itself is not an argument: postShares derives it on-chain from
+  // the totals committed to ModelRegistry. The oracle's lock-shares call above
+  // still runs its own gates (disputes lost, precision), and its numbers are
+  // the ones to compare against -- but what gets posted is the chain's.
+  const tx = await marketplace.postShares(ROUND_ID, status.eval_trace_root);
   await tx.wait();
 
   console.log("posted. on-chain shares:");

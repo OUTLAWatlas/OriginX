@@ -6,6 +6,11 @@ export interface ContributorInfo {
   stakedAmount: bigint;
   registeredAtBlock: bigint;
   isRegistered: boolean;
+  /** The chain has accepted their quality score for this round. */
+  isAdmitted: boolean;
+  admissionScore: bigint;
+  /** When the stake can be withdrawn, or null while registration is open. */
+  withdrawableAtMs: number | null;
 }
 
 export async function fetchContributorInfo(
@@ -13,7 +18,11 @@ export async function fetchContributorInfo(
   roundId: number,
   address: string,
 ): Promise<ContributorInfo> {
-  const info = await registry.contributors(roundId, address);
+  const [info, closedAt, lock] = await Promise.all([
+    registry.contributors(roundId, address),
+    registry.closedAt(roundId) as Promise<bigint>,
+    registry.STAKE_LOCK() as Promise<bigint>,
+  ]);
   return {
     datasetHash: info.datasetHash,
     ipfsCID: info.ipfsCID,
@@ -21,7 +30,16 @@ export async function fetchContributorInfo(
     registeredAtBlock: info.registeredAtBlock,
     // not stakedAmount: that returns to zero once the stake is withdrawn
     isRegistered: info.registeredAtBlock > 0n,
+    isAdmitted: info.admissionTraceRoot !== ZERO_HASH,
+    admissionScore: info.admissionScore,
+    withdrawableAtMs: closedAt > 0n ? Number(closedAt + lock) * 1000 : null,
   };
+}
+
+const ZERO_HASH = "0x" + "0".repeat(64);
+
+export async function withdrawStake(registry: Contract, roundId: number): Promise<void> {
+  await (await registry.withdrawStake(roundId)).wait();
 }
 
 export interface RegistryStatus {

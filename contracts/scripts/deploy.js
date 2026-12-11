@@ -10,19 +10,29 @@ async function main() {
   const [operator] = await ethers.getSigners();
 
   const modelRegistry = await (await ethers.getContractFactory("ModelRegistry")).deploy(operator.address);
-  const disputeGame = await (
-    await ethers.getContractFactory("DisputeGame")
-  ).deploy(await modelRegistry.getAddress(), operator.address); // operator is the treasury locally
   const contributorRegistry = await (
     await ethers.getContractFactory("ContributorRegistry")
   ).deploy(operator.address);
+  const disputeGame = await (
+    await ethers.getContractFactory("DisputeGame")
+  ).deploy(
+    await modelRegistry.getAddress(),
+    await contributorRegistry.getAddress(),
+    operator.address // the treasury, locally
+  );
   const rewardToken = await (await ethers.getContractFactory("TestToken")).deploy(ethers.parseEther("1000000"));
   const merkleDistributor = await (
     await ethers.getContractFactory("MerkleDistributor")
   ).deploy(await rewardToken.getAddress(), operator.address);
   const modelMarketplace = await (
     await ethers.getContractFactory("ModelMarketplace")
-  ).deploy(await rewardToken.getAddress(), await disputeGame.getAddress(), operator.address);
+  ).deploy(
+    await rewardToken.getAddress(),
+    await disputeGame.getAddress(),
+    await modelRegistry.getAddress(),
+    await contributorRegistry.getAddress(),
+    operator.address
+  );
 
   const addresses = {
     chainId: Number((await ethers.provider.getNetwork()).chainId),

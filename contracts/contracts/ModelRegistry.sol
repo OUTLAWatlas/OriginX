@@ -24,12 +24,42 @@ contract ModelRegistry {
     /// @notice keccak256(abi.encode(bytes32[] inputHashes, bytes labels)) of each
     /// round's held-out validation set. DisputeGame scores disputes against it.
     mapping(uint256 => bytes32) public validationHash;
+    /// @notice Each contributor's summed marginal contribution over all K
+    /// permutations, in ContributorRegistry's registration order, x1e6. The
+    /// payout split is derived from these on-chain, so the operator does not
+    /// get to assert it; DisputeGame can prove any one of them wrong.
+    mapping(uint256 => int256[]) private _totals;
 
+    event TotalsCommitted(uint256 indexed roundId, uint256 nContributors);
     event ValidationSetCommitted(uint256 indexed roundId, bytes32 validationHash);
     event ModelCommitted(uint256 indexed roundId, bytes32 merkleRoot, uint256 nTrees, uint256 maxDepth);
 
     constructor(address _operator) {
         operator = _operator;
+    }
+
+    /// @notice Write-once per round, in registration order.
+    function commitTotals(uint256 roundId, int256[] calldata marginalTotals) external {
+        require(msg.sender == operator, "ModelRegistry: not operator");
+        require(_totals[roundId].length == 0, "ModelRegistry: totals already committed");
+        require(marginalTotals.length > 0, "ModelRegistry: no totals");
+
+        _totals[roundId] = marginalTotals;
+
+        emit TotalsCommitted(roundId, marginalTotals.length);
+    }
+
+    function totals(uint256 roundId) external view returns (int256[] memory) {
+        return _totals[roundId];
+    }
+
+    function total(uint256 roundId, uint256 contributor) external view returns (int256) {
+        require(contributor < _totals[roundId].length, "ModelRegistry: no total for that contributor");
+        return _totals[roundId][contributor];
+    }
+
+    function totalsCount(uint256 roundId) external view returns (uint256) {
+        return _totals[roundId].length;
     }
 
     /// @notice Write-once: a validation set that could be swapped after the fact

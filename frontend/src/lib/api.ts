@@ -1,4 +1,7 @@
-// Thin typed client over the oracle's HTTP API (proxied at /api -> :8000 in dev).
+// Thin typed client over the oracle's HTTP API (proxied at /api -> :8000 in dev,
+// VITE_ORACLE_URL in a deployed build).
+import { ORACLE_URL } from "./env";
+
 
 export interface ScreeningChallenge {
   dataset_hash: string;
@@ -9,6 +12,18 @@ export interface ScreenResult {
   approved: boolean;
   marginal_auc: number;
   threshold: number;
+  quality_score: number;
+  quality_bar: number;
+  quality_approved: boolean;
+  redundancy_approved: boolean;
+  /** Present on an approval: what the operator submits to admit on-chain. */
+  admission: {
+    address: string;
+    score: number;
+    admission_trace_root: string;
+    model_root: string;
+    predictions_hash: string;
+  } | null;
 }
 
 export interface UploadDatasetResult {
@@ -26,6 +41,8 @@ export interface RoundStatus {
   eval_trace_root: string | null;
   n_steps: number | null;
   validation_hash: string | null;
+  /** Per contributor, x1e6. The payout split is derived from these on-chain. */
+  marginal_totals: number[] | null;
   reward_distribution_posted: boolean;
   share_bps: Record<string, number> | null;
   shares_locked: boolean;
@@ -49,6 +66,19 @@ export interface TraceProof {
   predictions: number[];
   input_hashes: string[];
   labels_hex: string;
+}
+
+export interface ContributorMarginals {
+  contributor: number;
+  marginals: number[];
+  /** Running total after each permutation; the last is the committed total. */
+  cumulative: number[];
+  total: number;
+  k_rounds: number;
+  /** This contributor's position in each permutation. */
+  positions: number[];
+  /** The trace index of the step where they joined, per permutation. */
+  step_indices: number[];
 }
 
 export interface PointSums {
@@ -77,7 +107,7 @@ export interface ClaimProof {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(`/api${path}`, {
+  const resp = await fetch(`${ORACLE_URL}${path}`, {
     ...init,
     headers: { "Content-Type": "application/json", ...init?.headers },
   });
@@ -148,6 +178,22 @@ export function getClaimProof(roundId: number, address: string): Promise<ClaimPr
 
 export function getTraceProof(roundId: number, stepIndex: number): Promise<TraceProof> {
   return request(`/dispute/rounds/${roundId}/trace-proof/${stepIndex}`);
+}
+
+export interface PendingAdmission {
+  address: string;
+  /** Standalone AUC x 1e6, which the chain compares against its quality bar. */
+  score: number;
+  admission_trace_root: string;
+  quality_score: number;
+}
+
+export function getPendingAdmissions(roundId: number): Promise<{ pending: PendingAdmission[] }> {
+  return request(`/oracle/rounds/${roundId}/pending-admissions`);
+}
+
+export function getContributorMarginals(roundId: number, contributor: number): Promise<ContributorMarginals> {
+  return request(`/dispute/rounds/${roundId}/contributors/${contributor}/marginals`);
 }
 
 export function getPointSums(roundId: number, step: number, point: number): Promise<PointSums> {

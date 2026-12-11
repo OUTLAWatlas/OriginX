@@ -38,6 +38,20 @@ def _h(hex_str: str) -> bytes:
     return bytes.fromhex(hex_str[2:])
 
 
+# Every screening must name an address; conftest disables signature checking.
+# Distinct addresses where the test screens several datasets: one address
+# submitting repeatedly would carry its own score forward and raise its own bar.
+CONTRIBUTORS = [
+    "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+    "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+    "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+    "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
+    "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
+    "0x976EA74026E726554dB657fA54763abd0C3a0aa9",
+]
+CONTRIBUTOR = CONTRIBUTORS[0]
+
+
 def test_full_dispute_proof_flow_over_http():
     rng = np.random.default_rng(1)
     n = 3
@@ -138,7 +152,7 @@ def test_screen_is_round_scoped_and_pool_grows_server_side():
     round_id = resp.json()["round_id"]
 
     # screening before the validation set is sealed -> 409, not a silent guess
-    first = {"X": rng.normal(size=(80, 2)).tolist(), "y": [0, 1] * 40}
+    first = {"X": rng.normal(size=(80, 2)).tolist(), "y": [0, 1] * 40, "address": CONTRIBUTOR}
     assert client.post(f"/oracle/rounds/{round_id}/screen", json={"new_dataset": first}).status_code == 409
 
     val_X = rng.normal(size=(100, 2))
@@ -153,16 +167,18 @@ def test_screen_is_round_scoped_and_pool_grows_server_side():
     # a client can no longer supply its own "existing pool" or validation set --
     # only new_dataset is accepted; the server grows the pool as each is approved.
     accepted = None
-    for _ in range(4):
+    for who in CONTRIBUTORS[:4]:
         X = rng.normal(size=(80, 2))
         y = (X[:, 0] + X[:, 1] > 0).astype(int)
         resp = client.post(
             f"/oracle/rounds/{round_id}/screen",
-            json={"new_dataset": {"X": X.tolist(), "y": y.tolist()}, "threshold": 0.005},
+            json={"new_dataset": {"X": X.tolist(), "y": y.tolist(), "address": who}, "threshold": 0.005},
         )
         assert resp.status_code == 200
         if resp.json()["approved"]:
-            accepted = {"X": X.tolist(), "y": y.tolist()}
+            # Resubmitted below by someone else, so the carry-forward bar of the
+            # address that earned it does not decide the outcome.
+            accepted = {"X": X.tolist(), "y": y.tolist(), "address": CONTRIBUTORS[4]}
 
     assert accepted is not None  # at least one of four independent draws should pass
 
@@ -304,3 +320,37 @@ def test_upload_dataset_fails_loud_without_an_ipfs_daemon():
     # clearly (503) instead of silently accepting an unpinned dataset.
     resp = client.post("/contributors/upload-dataset", json={"X": [[1.0, 2.0]], "y": [1]})
     assert resp.status_code == 503
+
+
+def test_screening_needs_an_address_and_is_rate_limited(monkeypatch):
+    import main
+
+    resp = client.post("/oracle/commit-model", json={"trees": [{"nodeid": 0, "leaf": 1.0}], "max_depth": 6})
+    round_id = resp.json()["round_id"]
+    rng = np.random.default_rng(3)
+    val_X = rng.normal(size=(40, 2))
+    val_y = (val_X[:, 0] + val_X[:, 1] > 0).astype(int)
+    client.post(
+        f"/oracle/rounds/{round_id}/commit-validation-set",
+        json={"validation_X": val_X.tolist(), "validation_y": val_y.tolist()},
+    )
+
+    dataset = {"X": rng.normal(size=(40, 2)).tolist(), "y": [0, 1] * 20}
+
+    # Screening trains models, so an unattributable one is free compute.
+    resp = client.post(f"/oracle/rounds/{round_id}/screen", json={"new_dataset": dataset})
+    assert resp.status_code == 400
+    assert "address" in resp.json()["detail"]
+
+    # An approval carries what the operator needs to admit them on-chain.
+    monkeypatch.setattr(main, "SCREEN_MAX_PER_WINDOW", 2)
+    main._screenings.clear()
+    body = {"new_dataset": {**dataset, "address": CONTRIBUTOR}, "threshold": 0.0}
+    first = client.post(f"/oracle/rounds/{round_id}/screen", json=body).json()
+    if first["approved"]:
+        assert first["admission"]["address"] == CONTRIBUTOR
+        assert first["admission"]["score"] >= 0
+
+    client.post(f"/oracle/rounds/{round_id}/screen", json=body)
+    resp = client.post(f"/oracle/rounds/{round_id}/screen", json=body)
+    assert resp.status_code == 429

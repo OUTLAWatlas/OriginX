@@ -1,5 +1,7 @@
 import type { Contract } from "ethers";
 
+import { BUYER_DISPUTE, initiateDispute } from "./dispute";
+
 export type PurchaseState = "held" | "disputed" | "released" | "refunded";
 
 // Mirrors ModelMarketplace.PurchaseState.
@@ -109,6 +111,23 @@ export async function purchaseAccess(
 
 export async function settlePurchase(marketplace: Contract, purchaseId: number): Promise<void> {
   await (await marketplace.settlePurchase(purchaseId)).wait();
+}
+
+/**
+ * The buyer's own challenge: open a dispute over the round this purchase paid
+ * for, then pin it to the purchase so the money stays held until it resolves.
+ * Winning refunds them; losing forfeits the bond and releases the payment.
+ */
+export async function disputePurchase(
+  game: Contract,
+  marketplace: Contract,
+  p: Purchase,
+  evalTraceRoot: string,
+  totalSteps: number,
+): Promise<number> {
+  const disputeId = await initiateDispute(game, p.roundId, evalTraceRoot, totalSteps, BUYER_DISPUTE);
+  await (await marketplace.flagPurchaseDispute(p.id, disputeId)).wait();
+  return disputeId;
 }
 
 export async function claim(marketplace: Contract): Promise<void> {

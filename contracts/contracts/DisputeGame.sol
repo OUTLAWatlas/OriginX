@@ -4,6 +4,15 @@ pragma solidity ^0.8.20;
 import "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 import "./TreeTraversal.sol";
 import "./ModelRegistry.sol";
+import "./Permutation.sol";
+
+/// @dev The round facts DisputeGame needs from ContributorRegistry. An interface
+/// rather than an import: all this game needs is the committed seed and how many
+/// contributors it covers.
+interface ISeedSource {
+    function seed(uint256 roundId) external view returns (bytes32);
+    function contributorCount(uint256 roundId) external view returns (uint256);
+}
 
 /// @notice Dispute game over one step of a TMC-Shapley evaluation trace. A step
 /// claims "the model trained on this coalition scores X on the validation set",
@@ -13,6 +22,15 @@ import "./ModelRegistry.sol";
 ///   2. recompute the step's AUC from its committed predictions;
 ///   3. pick one prediction, bisect the model's running tree sum for it (Level 2),
 ///      and replay the single contested tree.
+///
+/// A step is also bound to the round's committed seed: its contributor must be
+/// the one the seed's permutation puts at its position, and its position in the
+/// trace must match. Otherwise the oracle could evaluate whatever permutations
+/// flattered it and the committed seed would mean nothing.
+///
+/// A SHARES dispute uses the same Level 2 machinery against a different claim:
+/// that one contributor's summed marginal contribution, which the payout split
+/// is derived from, follows from the trace.
 ///
 /// What this cannot check: that the committed model really is what training on
 /// that coalition produces. That takes retraining, which is only possible
@@ -36,7 +54,8 @@ contract DisputeGame {
     /// BUYER), not by this contract. See PROTOCOL.md s7.
     enum DisputeKind {
         PROVIDER,
-        BUYER
+        BUYER,
+        SHARES
     }
 
     struct Dispute {
@@ -49,6 +68,8 @@ contract DisputeGame {
         bytes32 partialSumMerkleRoot;
         uint256 l2Lo;
         uint256 l2Hi;
+        /// @dev For SHARES, the contributor index under dispute.
+        uint256 subject;
         uint256 isolatedTreeIdx;
         bytes32 inputXHash;
         uint256 deadline;
@@ -59,6 +80,8 @@ contract DisputeGame {
         uint256 totalSteps;
         // From the isolated step, once the oracle reveals it.
         bytes32 modelRoot;
+        /// @dev Whatever Level 2 bisects: the model's trees, or for SHARES the
+        /// number of permutations K.
         uint256 nTrees;
         bytes32 predictionsHash;
         // The prediction the challenger picked.
@@ -77,6 +100,7 @@ contract DisputeGame {
     }
 
     ModelRegistry public immutable modelRegistry;
+    ISeedSource public immutable seedSource;
     uint256 public disputeCount;
     mapping(uint256 => Dispute) public disputes;
     /// @dev Provider disputes per (round, trace root) that are open or were lost
@@ -88,6 +112,9 @@ contract DisputeGame {
     uint256 public constant SCORE_SCALE = 1_000_000;
     /// @notice Scoring is quadratic in the validation set size, so it is capped.
     uint256 public constant MAX_POINTS = 256;
+    /// @notice V(empty coalition) x SCORE_SCALE: a model with no data is a coin
+    /// flip. Must match tmc_shapley's empty_value.
+    int256 public constant EMPTY_SCORE = 500_000;
 
     address public immutable treasury;
     /// @notice Slashed remainder held for the treasury, withdrawable by it.
@@ -101,11 +128,13 @@ contract DisputeGame {
     event L2Committed(uint256 indexed disputeId, bytes32 partialSumRoot);
     event L2Bisected(uint256 indexed disputeId, uint256 lo, uint256 hi);
     event L2Converged(uint256 indexed disputeId, uint256 isolatedTreeIdx);
+    event MarginalProven(uint256 indexed disputeId, uint256 permutation, int256 marginal);
     event DisputeResolved(uint256 indexed disputeId, address winner, string reason);
     event TreasuryWithdrawn(address indexed to, uint256 amount);
 
-    constructor(address _modelRegistry, address _treasury) {
+    constructor(address _modelRegistry, address _seedSource, address _treasury) {
         modelRegistry = ModelRegistry(_modelRegistry);
+        seedSource = ISeedSource(_seedSource);
         require(_treasury != address(0), "DisputeGame: treasury is the zero address");
         treasury = _treasury;
     }
@@ -114,13 +143,22 @@ contract DisputeGame {
         uint256 roundId,
         bytes32 evalTraceMerkleRoot,
         uint256 totalEvalSteps,
-        DisputeKind kind
+        DisputeKind kind,
+        uint256 subject
     ) external payable returns (uint256 disputeId) {
         require(msg.value >= MIN_BOND, "DisputeGame: insufficient challenger bond");
         require(totalEvalSteps > 0, "DisputeGame: empty trace");
         // Fail here rather than at the reveal, which would hand the challenger
         // the game for something the oracle could not have answered.
         require(modelRegistry.validationHash(roundId) != bytes32(0), "DisputeGame: round has no validation set");
+        require(seedSource.seed(roundId) != bytes32(0), "DisputeGame: round has no revealed seed");
+
+        uint256 n = seedSource.contributorCount(roundId);
+        require(n > 0 && totalEvalSteps % n == 0, "DisputeGame: trace length is not a multiple of n");
+        if (kind == DisputeKind.SHARES) {
+            require(subject < n, "DisputeGame: no such contributor");
+            require(modelRegistry.totalsCount(roundId) == n, "DisputeGame: round has no committed marginal totals");
+        }
 
         disputeId = ++disputeCount;
         Dispute storage d = disputes[disputeId];
@@ -133,6 +171,7 @@ contract DisputeGame {
         d.challengerBond = msg.value;
         d.state = GameState.AWAITING_L1;
         d.kind = kind;
+        d.subject = subject;
         if (kind == DisputeKind.PROVIDER) blocking[keccak256(abi.encode(roundId, evalTraceMerkleRoot))]++;
 
         emit DisputeInitiated(disputeId, msg.sender, kind);
@@ -234,8 +273,19 @@ contract DisputeGame {
 
         d.oracle = msg.sender;
         d.oracleBond = msg.value;
-        d.state = GameState.L1_BISECTING;
         d.deadline = block.timestamp + ROUND_DURATION;
+
+        if (d.kind == DisputeKind.SHARES) {
+            // Nothing to bisect at Level 1: the claim is about one contributor
+            // across every permutation, so Level 2 bisects the permutations.
+            d.nTrees = d.totalSteps / seedSource.contributorCount(d.roundId);
+            d.state = GameState.AWAITING_L2_COMMIT;
+        } else if (d.totalSteps == 1) {
+            d.state = GameState.AWAITING_STEP_REVEAL; // already isolated
+            emit L1Converged(disputeId, 0);
+        } else {
+            d.state = GameState.L1_BISECTING;
+        }
     }
 
     /// @dev tupleHashAtMid is the committed hash of the evaluation tuple at `midpoint`;
@@ -289,11 +339,7 @@ contract DisputeGame {
         require(msg.sender == d.oracle, "DisputeGame: only oracle");
         require(block.timestamp <= d.deadline, "DisputeGame: round timed out");
 
-        bytes32 leaf = keccak256(abi.encode(d.l1Lo, keccak256(abi.encode(step))));
-        require(
-            _verifyAt(d.evalTraceMerkleRoot, d.totalSteps, d.l1Lo, leaf, traceProof),
-            "DisputeGame: invalid trace proof"
-        );
+        _requireStepBelongsHere(d, step, d.l1Lo, traceProof);
         require(keccak256(abi.encode(predictions)) == step.predictionsHash, "DisputeGame: wrong predictions");
         require(
             keccak256(abi.encode(inputHashes, labels)) == modelRegistry.validationHash(d.roundId),
@@ -346,15 +392,18 @@ contract DisputeGame {
         emit PointChallenged(disputeId, point);
     }
 
-    /// @notice The oracle commits the model's running sum after each tree for the
-    /// challenged input. The last one must be the prediction it claimed, so a
-    /// false prediction forces at least one false step in between.
+    /// @notice The oracle commits a running sum that must end where it has
+    /// already committed itself: the prediction it claimed, or for SHARES the
+    /// contributor's total the payout split was derived from. Either way a false
+    /// endpoint forces at least one false step in between.
     function commitL2(uint256 disputeId, bytes32 partialSumMerkleRoot, bytes32[] calldata finalSumProof) external {
         Dispute storage d = disputes[disputeId];
         require(d.state == GameState.AWAITING_L2_COMMIT, "DisputeGame: wrong state");
         require(msg.sender == d.oracle, "DisputeGame: only oracle");
         require(block.timestamp <= d.deadline, "DisputeGame: round timed out");
-        _requireSum(partialSumMerkleRoot, d.nTrees, d.nTrees - 1, d.claimedPrediction, finalSumProof);
+        int256 endpoint =
+            d.kind == DisputeKind.SHARES ? modelRegistry.total(d.roundId, d.subject) : d.claimedPrediction;
+        _requireSum(partialSumMerkleRoot, d.nTrees, d.nTrees - 1, endpoint, finalSumProof);
 
         d.partialSumMerkleRoot = partialSumMerkleRoot;
         d.l2Hi = d.nTrees;
@@ -415,6 +464,7 @@ contract DisputeGame {
     ) external {
         Dispute storage d = disputes[disputeId];
         require(d.state == GameState.AWAITING_TREE_PROOF, "DisputeGame: wrong state");
+        require(d.kind != DisputeKind.SHARES, "DisputeGame: shares disputes end in proveMarginal");
         require(msg.sender == d.oracle, "DisputeGame: only oracle");
         require(block.timestamp <= d.deadline, "DisputeGame: round timed out");
         require(keccak256(inputX) == d.inputXHash, "DisputeGame: input mismatch");
@@ -438,6 +488,83 @@ contract DisputeGame {
         } else {
             _resolve(disputeId, d, d.challenger, "oracle traversal contradicted on-chain");
         }
+    }
+
+    /// @notice Terminal step of a SHARES dispute: the contributor's marginal in
+    /// the one isolated permutation, checked against the two trace steps it is
+    /// the difference of.
+    ///
+    /// The steps' own scores are not recomputed here. A false score in the trace
+    /// is a PROVIDER dispute; this one only asks whether the total the payout was
+    /// derived from follows from the trace as committed.
+    function proveMarginal(
+        uint256 disputeId,
+        Step calldata stepAt,
+        bytes32[] calldata stepAtProof,
+        Step calldata stepBefore,
+        bytes32[] calldata stepBeforeProof,
+        int256 sumBefore,
+        bytes32[] calldata sumBeforeProof,
+        int256 sumAt,
+        bytes32[] calldata sumAtProof
+    ) external {
+        Dispute storage d = disputes[disputeId];
+        require(d.state == GameState.AWAITING_TREE_PROOF, "DisputeGame: wrong state");
+        require(d.kind == DisputeKind.SHARES, "DisputeGame: not a shares dispute");
+        require(msg.sender == d.oracle, "DisputeGame: only oracle");
+        require(block.timestamp <= d.deadline, "DisputeGame: round timed out");
+
+        uint256 k = d.isolatedTreeIdx; // the isolated permutation
+        uint256 n = seedSource.contributorCount(d.roundId);
+        uint256 position = Permutation.positionOf(seedSource.seed(d.roundId), k, n, d.subject);
+
+        _requireStepBelongsHere(d, stepAt, k * n + position, stepAtProof);
+        // Nothing precedes the first position, where the coalition is empty.
+        int256 scoreBefore = EMPTY_SCORE;
+        if (position > 0) {
+            _requireStepBelongsHere(d, stepBefore, k * n + position - 1, stepBeforeProof);
+            scoreBefore = int256(stepBefore.score);
+        }
+
+        if (k == 0) {
+            require(sumBefore == 0, "DisputeGame: invalid partial sum proof");
+        } else {
+            _requireSum(d.partialSumMerkleRoot, d.nTrees, k - 1, sumBefore, sumBeforeProof);
+        }
+        _requireSum(d.partialSumMerkleRoot, d.nTrees, k, sumAt, sumAtProof);
+
+        int256 marginal = int256(stepAt.score) - scoreBefore;
+        emit MarginalProven(disputeId, k, marginal);
+
+        if (sumAt - sumBefore == marginal) {
+            _resolve(disputeId, d, d.oracle, "marginal matches the committed trace");
+        } else {
+            _resolve(disputeId, d, d.challenger, "marginal contradicted by the committed trace");
+        }
+    }
+
+    /// @dev A step is this round's step at `index` only if the trace commits it
+    /// there AND the committed seed puts that contributor at that position. The
+    /// first check alone would let the oracle evaluate permutations of its own
+    /// choosing and still answer every dispute, which is what the committed seed
+    /// exists to prevent.
+    function _requireStepBelongsHere(
+        Dispute storage d,
+        Step calldata step,
+        uint256 index,
+        bytes32[] calldata proof
+    ) private view {
+        bytes32 leaf = keccak256(abi.encode(index, keccak256(abi.encode(step))));
+        require(
+            _verifyAt(d.evalTraceMerkleRoot, d.totalSteps, index, leaf, proof), "DisputeGame: invalid trace proof"
+        );
+
+        uint256 n = seedSource.contributorCount(d.roundId);
+        require(index == step.permutation * n + step.position, "DisputeGame: step is not at that trace index");
+        require(
+            step.contributor == Permutation.at(seedSource.seed(d.roundId), step.permutation, n, step.position),
+            "DisputeGame: contributor does not match the committed seed"
+        );
     }
 
     /// @dev AUC x SCORE_SCALE, floored; ties count half. Must match

@@ -8,15 +8,19 @@ Not included yet: IPFS-backed dataset intake (M8 adds ipfs_cid to
 
 from __future__ import annotations
 
+import os
+import time
 from typing import List, Optional
 
 import numpy as np
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from web3 import Web3
 from xgboost import XGBClassifier
 
 from ipfs.client import IPFSClient
+from ipfs.encryption import EncryptionUnavailable, encrypt
 from ipfs.dataset import canonical_dataset_bytes, dataset_hash
 from merkle.eval_trace_tree import build_eval_trace_tree, eval_trace_proof, tuple_hash
 from merkle.reward_tree import build_reward_tree, reward_proof
@@ -26,9 +30,9 @@ from shapley.quality_gate import AUTO_CARRY_BAR, admission_bar, standalone_quali
 from shapley.rewards import compute_reward_amounts
 from shapley.shap_reporter import shap_report
 from shapley.shares import share_bps_by_address
-from shapley.tmc_shapley import get_permutation, seed_to_int, tmc_shapley
+from shapley.tmc_shapley import get_permutation
 from shapley.tree_serializer import build_model_tree, model_tree_proof, serialize_tree_to_calldata
-from shapley.verifiable import VerifiableUtility, commit_validation, running_sums
+from shapley.verifiable import EMPTY_SCORE, SCORE_SCALE, VerifiableUtility, commit_validation, running_sums
 import auth
 import chain
 import store
@@ -43,6 +47,33 @@ from store import (
 
 app = FastAPI(title="ShapleyChain Oracle (MVP)")
 ipfs_client = IPFSClient()
+
+# The portal is served from somewhere else entirely -- a static host in a
+# deployed setup, Vite's dev server locally -- so without this every call from
+# it is blocked by the browser before it arrives.
+#
+# Listed origins only, never "*": several endpoints act on a signature in the
+# request, and a wildcard would let any page on the internet put one in front
+# of a contributor. Set ORACLE_ALLOWED_ORIGINS to a comma-separated list.
+ALLOWED_ORIGINS = [
+    o.strip()
+    for o in os.environ.get(
+        "ORACLE_ALLOWED_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
+    ).split(",")
+    if o.strip()
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+    # A portal served over HTTPS calling an oracle on localhost is a
+    # public-to-private request, which Chrome preflights separately and blocks
+    # unless the private side opts in. Without this the portal works in
+    # development and fails only once deployed.
+    allow_private_network=True,
+)
 
 # Restore whatever a previous run left behind. Rounds hold the committed seed
 # and the evaluation trace a dispute is opened against, so losing them on
@@ -136,15 +167,29 @@ class ScreenRequest(BaseModel):
     new_dataset: ContributorData
     model_params: dict = {"n_estimators": 20, "max_depth": 3, "learning_rate": 0.3}
     threshold: float = 0.005
-    # Signature over auth.contributor_message(round_id, dataset_hash). Required
-    # whenever new_dataset.address is set, because an approved screening writes
-    # to that address's ledger record.
+    # Signature over auth.contributor_message(round_id, dataset_hash). Always
+    # required: an approved screening writes to that address's ledger record,
+    # and every screening trains models, so an unattributable one is a free way
+    # to burn the oracle's compute.
     signature: Optional[str] = None
 
 
 class ScreeningChallengeResponse(BaseModel):
     dataset_hash: str
     message: str
+
+
+class AdmissionCommitment(BaseModel):
+    """What ContributorRegistry.admitContributor needs, for the operator to
+    submit. The score is the standalone AUC x 1e6 -- the same integer scale the
+    chain compares against its quality bar, and the trace is one step long, so
+    the model and predictions behind the score are on the record."""
+
+    address: str
+    score: int
+    admission_trace_root: str
+    model_root: str
+    predictions_hash: str
 
 
 class ScreenResponse(BaseModel):
@@ -155,6 +200,9 @@ class ScreenResponse(BaseModel):
     quality_bar: float  # the quality_score this contribution needed to clear
     quality_approved: bool
     redundancy_approved: bool
+    # Present only on an approval: what the operator submits to admit this
+    # contributor on-chain.
+    admission: Optional[AdmissionCommitment] = None
 
 
 class ShapReportResponse(BaseModel):
@@ -243,21 +291,25 @@ def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
             seed_hex = chain.round_seed(round_id)
             if seed_hex is None:
                 raise HTTPException(409, f"round {round_id} has no seed revealed on-chain yet")
-            records = [
-                rec
+            by_address = {
+                rec.address: rec
                 for rec in records
-                if chain.is_registered(
-                    rec.earned_in_round,
+                if chain.is_admitted(
+                    round_id,
                     rec.address,
                     dataset_hash(canonical_dataset_bytes(rec.dataset[0].tolist(), rec.dataset[1].tolist())),
                 )
-            ]
+            }
+            # In the chain's admission order, not the ledger's: contributor index
+            # i means "the i-th admitted address", both in the trace's
+            # permutations and in the totals the payout split is derived from.
+            records = [by_address[a] for a in chain.round_contributors(round_id) if a in by_address]
         except chain.ChainUnavailable as e:
             raise HTTPException(503, f"cannot read the seed and registrations from the chain ({e})")
-        if req.seed_hex and seed_to_int(req.seed_hex) != seed_to_int(seed_hex):
+        if req.seed_hex and req.seed_hex.lower() != seed_hex.lower():
             raise HTTPException(409, "seed_hex does not match the seed revealed on-chain")
         if not records:
-            raise HTTPException(409, "no contributor above the bar has registered and staked on-chain")
+            raise HTTPException(409, "no contributor above the bar was admitted on-chain for this round")
         datasets = [rec.dataset for rec in records]
         supplied_addresses = [rec.address for rec in records]
         val_X, val_y = r.validation_X, r.validation_y
@@ -277,15 +329,17 @@ def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
         utility = VerifiableUtility(datasets, validation, req.model_params)
     except ValueError as e:
         raise HTTPException(422, str(e))
-    # An empty coalition scores 0.5 (random), the same baseline the trace uses.
-    shapley_values = tmc_shapley(seed_hex, n, utility, k_rounds=req.k_rounds, empty_value=0.5)
-
-    seed_int = seed_to_int(seed_hex)
     tuples, hashes, records = [], [], []
+    # The marginal contribution sums the payout split is derived from, as
+    # integers, so that ModelMarketplace.derivedShares reaches the same split.
+    totals = [0] * n
     for k in range(req.k_rounds):
-        perm = get_permutation(seed_int, k, n)
+        perm = get_permutation(seed_hex, k, n)
+        score_prev = EMPTY_SCORE
         for pos, idx in enumerate(perm):
             rec = utility.record(perm[: pos + 1])
+            totals[idx] += rec.score - score_prev
+            score_prev = rec.score
             hashes.append(
                 tuple_hash(k, pos, idx, rec.score, rec.model_root, len(rec.trees), rec.predictions_hash)
             )
@@ -302,11 +356,14 @@ def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
             )
             records.append(rec)
 
-    r.shapley_values = shapley_values
+    # Averaged from the integer totals, not recomputed in floats: the chain
+    # apportions the split from these same integers.
+    r.shapley_values = [t / req.k_rounds / SCORE_SCALE for t in totals]
     r.from_chain = req.use_registered_set
     r.tuple_hashes = hashes
     r.tuples = tuples
     r.step_records = records
+    r.marginal_totals = totals
     r.validation = validation
     r.eval_trace_root = build_eval_trace_tree(hashes)
     if all(supplied_addresses):
@@ -325,7 +382,7 @@ def run_shapley(round_id: int, req: RunShapleyRequest) -> RunShapleyResponse:
 
     return RunShapleyResponse(
         round_id=round_id,
-        shapley_values=shapley_values,
+        shapley_values=r.shapley_values,
         eval_trace_root=_hex(r.eval_trace_root),
         n_steps=len(hashes),
     )
@@ -343,11 +400,50 @@ def round_status(round_id: int) -> dict:
         "contributor_addresses": r.contributor_addresses,
         "eval_trace_root": _hex(r.eval_trace_root) if r.eval_trace_root else None,
         "n_steps": len(r.tuple_hashes) if r.tuple_hashes else None,
+        "marginal_totals": r.marginal_totals,
         "validation_hash": _hex(r.validation.commitment) if r.validation else None,
         "reward_distribution_posted": r.reward_root is not None,
         "share_bps": r.share_bps,
         "shares_locked": r.share_bps is not None,
     }
+
+
+# ponytail: in-process per-address screening budget, reset by restarting the
+# oracle. A shared store would be needed to rate-limit across several workers.
+SCREEN_WINDOW_SECONDS = 3600
+SCREEN_MAX_PER_WINDOW = int(os.environ.get("ORACLE_SCREEN_QUOTA", "20"))
+_screenings: dict = {}
+
+
+def _admission_commitment(r: Round, address: str, dataset, model_params: dict) -> "AdmissionCommitment":
+    """Commits the standalone model and its predictions behind an admission.
+
+    The chain enforces the bar on the score but cannot recompute it -- that
+    needs the dataset. Committing the model and predictions it came from at
+    least puts the claim on the record in the same form a trace step takes.
+    """
+    validation = r.validation or commit_validation(r.validation_X, r.validation_y)
+    utility = VerifiableUtility([dataset], validation, model_params)
+    rec = utility.record([0])
+    step = tuple_hash(0, 0, 0, rec.score, rec.model_root, len(rec.trees), rec.predictions_hash)
+    return AdmissionCommitment(
+        address=address,
+        score=rec.score,
+        admission_trace_root=_hex(build_eval_trace_tree([step])),
+        model_root=_hex(rec.model_root),
+        predictions_hash=_hex(rec.predictions_hash),
+    )
+
+
+def _require_screening_quota(address: str) -> None:
+    now = time.time()
+    recent = [t for t in _screenings.get(address, []) if now - t < SCREEN_WINDOW_SECONDS]
+    if len(recent) >= SCREEN_MAX_PER_WINDOW:
+        raise HTTPException(
+            429, f"screening limit reached ({SCREEN_MAX_PER_WINDOW} per hour); try again later"
+        )
+    recent.append(now)
+    _screenings[address] = recent
 
 
 def _require_step(r: Round, step_index: int):
@@ -383,6 +479,43 @@ def point_sums(round_id: int, step_index: int, point: int) -> dict:
     return {
         "input_x_hex": _hex(r.validation.inputs[point]),
         "partial_sums": running_sums(rec.trees, r.validation.points_fixed[point]),
+    }
+
+
+@app.get("/dispute/rounds/{round_id}/contributors/{contributor}/marginals")
+def contributor_marginals(round_id: int, contributor: int) -> dict:
+    """The running sum of one contributor's marginal contributions, permutation
+    by permutation: what a shares dispute bisects. The last one is the total the
+    payout split was derived from."""
+    r = _require_round(round_id)
+    if not r.tuples or r.marginal_totals is None:
+        raise HTTPException(404, "no evaluation trace for this round yet")
+    n = len(r.marginal_totals)
+    if not 0 <= contributor < n:
+        raise HTTPException(404, "no such contributor in this round")
+
+    k_rounds = len(r.tuples) // n
+    scores = [t["score"] for t in r.tuples]
+    running, cumulative, per_permutation, positions, indices = 0, [], [], [], []
+    for k in range(k_rounds):
+        position = next(i for i in range(n) if r.tuples[k * n + i]["contributor"] == contributor)
+        index = k * n + position
+        before = EMPTY_SCORE if position == 0 else scores[index - 1]
+        per_permutation.append(scores[index] - before)
+        running += per_permutation[-1]
+        cumulative.append(running)
+        positions.append(position)
+        indices.append(index)
+
+    return {
+        "contributor": contributor,
+        "marginals": per_permutation,
+        "cumulative": cumulative,
+        "total": r.marginal_totals[contributor],
+        "k_rounds": k_rounds,
+        # Where each marginal sits in the trace, so a dispute can prove it.
+        "positions": positions,
+        "step_indices": indices,
     }
 
 
@@ -458,16 +591,19 @@ def screen(round_id: int, req: ScreenRequest) -> ScreenResponse:
 
     new_dataset = (np.array(req.new_dataset.X), np.array(req.new_dataset.y))
 
-    # An approved screening writes to the address's ledger record, replacing
-    # whatever it carried forward. Prove control of it before touching it.
-    address = None
-    if req.new_dataset.address:
-        digest = _hex(dataset_hash(canonical_dataset_bytes(req.new_dataset.X, req.new_dataset.y)))
-        address = auth.require_address_ownership(
-            req.new_dataset.address,
-            auth.contributor_message(round_id, digest),
-            req.signature,
-        )
+    # Screening is not free to serve: it trains a model for the pool with the
+    # dataset and one without. An anonymous caller could repeat that forever, so
+    # every screening names an address and proves control of it -- which the
+    # ledger write needs anyway.
+    if not req.new_dataset.address:
+        raise HTTPException(400, "screening requires the contributor's address")
+    digest = _hex(dataset_hash(canonical_dataset_bytes(req.new_dataset.X, req.new_dataset.y)))
+    address = auth.require_address_ownership(
+        req.new_dataset.address,
+        auth.contributor_message(round_id, digest),
+        req.signature,
+    )
+    _require_screening_quota(address)
 
     redundancy_approved, marginal = loo_screen(
         new_dataset, r.accepted_datasets, r.validation_X, r.validation_y, req.model_params, req.threshold
@@ -479,10 +615,18 @@ def screen(round_id: int, req: ScreenRequest) -> ScreenResponse:
     quality_approved = quality_score >= quality_bar
 
     approved = redundancy_approved and quality_approved
+    admission = None
     if approved:
         r.accepted_datasets.append(new_dataset)
-        if address:
-            lock_contributor_score(address, quality_score, new_dataset, round_id)
+        admission = _admission_commitment(r, address, new_dataset, req.model_params)
+        lock_contributor_score(
+            address,
+            quality_score,
+            new_dataset,
+            round_id,
+            admission.score,
+            bytes.fromhex(admission.admission_trace_root[2:]),
+        )
 
     return ScreenResponse(
         approved=approved,
@@ -492,7 +636,35 @@ def screen(round_id: int, req: ScreenRequest) -> ScreenResponse:
         quality_bar=quality_bar,
         quality_approved=quality_approved,
         redundancy_approved=redundancy_approved,
+        admission=admission,
     )
+
+
+@app.get("/oracle/rounds/{round_id}/pending-admissions")
+def pending_admissions(round_id: int) -> dict:
+    """Contributors who passed screening and staked, but whom the chain has not
+    admitted yet. The operator submits each to ContributorRegistry, which
+    enforces the bar and records the score."""
+    _require_round(round_id)
+    waiting = []
+    for rec in contributors_at_or_above(0.0):
+        if rec.admission_score is None or rec.admission_trace_root is None:
+            continue
+        digest = dataset_hash(canonical_dataset_bytes(rec.dataset[0].tolist(), rec.dataset[1].tolist()))
+        try:
+            if chain.is_admitted(round_id, rec.address, digest):
+                continue
+        except chain.ChainUnavailable as e:
+            raise HTTPException(503, f"cannot read admissions from the chain ({e})")
+        waiting.append(
+            {
+                "address": rec.address,
+                "score": rec.admission_score,
+                "admission_trace_root": _hex(rec.admission_trace_root),
+                "quality_score": rec.quality_score,
+            }
+        )
+    return {"round_id": round_id, "pending": waiting}
 
 
 @app.get("/oracle/rounds/{round_id}/shap-report", response_model=ShapReportResponse)
@@ -506,13 +678,22 @@ def round_shap_report(round_id: int, top_k: int = 3) -> ShapReportResponse:
 
 @app.post("/contributors/upload-dataset", response_model=UploadDatasetResponse)
 def upload_dataset(req: ContributorData) -> UploadDatasetResponse:
-    """Pins the dataset to IPFS and returns what the contributor then submits
-    to ContributorRegistry.registerContributor(datasetHash, ipfsCID) on-chain."""
+    """Encrypts and pins the dataset, returning what the contributor then
+    submits to ContributorRegistry.registerContributor(datasetHash, ipfsCID).
+
+    The hash is over the plaintext, which is what the chain commits to; only the
+    pinned bytes are encrypted, because a CID is a read capability for anyone and
+    the CIDs go on-chain."""
     if not ipfs_client.is_reachable():
         raise HTTPException(503, f"no local IPFS daemon reachable at {ipfs_client.api_url}")
     raw = canonical_dataset_bytes(req.X, req.y)
-    cid = ipfs_client.add_bytes(raw)
-    return UploadDatasetResponse(ipfs_cid=cid, dataset_hash=_hex(dataset_hash(raw)))
+    digest = dataset_hash(raw)
+    try:
+        blob = encrypt(raw, digest)
+    except EncryptionUnavailable as e:
+        raise HTTPException(503, str(e))
+    cid = ipfs_client.add_bytes(blob)
+    return UploadDatasetResponse(ipfs_cid=cid, dataset_hash=_hex(digest))
 
 
 @app.post("/oracle/rounds/{round_id}/finalize-distribution", response_model=FinalizeDistributionResponse)
@@ -622,7 +803,7 @@ def lock_shares(
             )
 
     try:
-        addresses, bps = share_bps_by_address(r.contributor_addresses, r.shapley_values)
+        addresses, bps = share_bps_by_address(r.contributor_addresses, r.marginal_totals)
     except ValueError as e:
         raise HTTPException(409, str(e))
 

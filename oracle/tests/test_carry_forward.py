@@ -86,7 +86,9 @@ def _round_ready_to_value(monkeypatch, registered):
     """A round with a validation set and two qualifying contributors, of whom
     only `registered` have staked on-chain."""
     monkeypatch.setattr(chain, "round_seed", lambda round_id: SEED)
-    monkeypatch.setattr(chain, "is_registered", lambda round_id, address, digest: address in registered)
+    monkeypatch.setattr(chain, "is_admitted", lambda round_id, address, digest: address in registered)
+    # The chain's admission order is the contributor order the round is valued in.
+    monkeypatch.setattr(chain, "round_contributors", lambda round_id: sorted(registered))
     round_id = _new_round()
     val_X = np.random.default_rng(9).normal(size=(40, 2))
     val_y = (val_X[:, 0] + val_X[:, 1] > 0).astype(int)

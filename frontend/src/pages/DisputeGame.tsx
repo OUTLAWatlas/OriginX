@@ -3,7 +3,9 @@ import { Contract, JsonRpcProvider, Wallet } from "ethers";
 
 import { CopyField } from "../components/CopyField";
 import { Stamp } from "../components/Stamp";
-import { getRoundStatus, type PointSums, type RoundStatus } from "../lib/api";
+import { getRoundStatus, type ContributorMarginals, type PointSums, type RoundStatus } from "../lib/api";
+import { demoKey, RPC_URL } from "../lib/env";
+import { NoKey } from "./OperatorConsole";
 import { ADDRESSES } from "../lib/contracts";
 import modelRegistryAbi from "../contracts/ModelRegistry.abi.json";
 import disputeGameAbi from "../contracts/DisputeGame.abi.json";
@@ -11,28 +13,62 @@ import {
   bisectTrace,
   bisectTrees,
   challengePoint,
+  commitMarginals,
   commitSums,
   fetchDispute,
   initiateDispute,
   isResolved,
   latestDisputeId,
   PROVIDER_DISPUTE,
+  proveMarginal,
   respondToDispute,
   revealStep,
+  SHARES_DISPUTE,
   submitTreeProof,
   type DisputeState,
 } from "../lib/dispute";
 
-const DEV_RPC_URL = "http://127.0.0.1:8545";
-// Hardhat's well-known local test accounts. A dispute needs two adversaries, so
-// a single-wallet browser cannot play it alone; this demo holds both keys to
-// show the mechanism. On a real network each side brings its own wallet.
-const CHALLENGER_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
-// Account #0, the deployment's operator: the only address allowed to answer.
-const ORACLE_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+// A dispute needs two adversaries, so a single-wallet browser cannot play one
+// alone; this page drives both sides. It can only do that with two keys this
+// build is allowed to hold -- see lib/env.ts. On a real network each side
+// brings its own wallet instead.
+const CHALLENGER_KEY = demoKey("challenger");
+const ORACLE_KEY = demoKey("oracle");
 
 // Which validation point the demo challenger picks. Any one works.
 const POINT = 0;
+
+const SHARES_PHASES: Phase[] = [
+  { key: "open", label: "Dispute opened", detail: "Challenger posts a bond against one contributor's payout total." },
+  { key: "respond", label: "Oracle responds", detail: "Oracle matches the bond. Letting the deadline pass forfeits the game." },
+  {
+    key: "l2commit",
+    label: "Oracle commits running totals",
+    detail: "That contributor's marginal contribution after each permutation, ending at the total the split used.",
+  },
+  { key: "l2", label: "Bisect the permutations", detail: "Halve until exactly one permutation is in dispute." },
+  {
+    key: "terminal",
+    label: "Check one marginal on-chain",
+    detail: "The chain reads the two trace steps it is the difference of and compares.",
+  },
+];
+
+function sharesPhaseIndex(d: DisputeState | null): number {
+  if (!d) return -1;
+  switch (d.state) {
+    case "awaiting_response":
+      return 0;
+    case "awaiting_partial_sums":
+      return 2;
+    case "bisecting_trees":
+      return 3;
+    case "awaiting_tree_proof":
+      return 4;
+    default:
+      return 5;
+  }
+}
 
 interface Phase {
   key: string;
@@ -74,9 +110,17 @@ function phaseIndex(d: DisputeState | null): number {
 }
 
 export function DisputeGamePage({ roundId }: { roundId: number }) {
+  if (!CHALLENGER_KEY || !ORACLE_KEY) {
+    return <NoKey what="challenger or oracle" does="play a dispute" variable="VITE_CHALLENGER_KEY / VITE_ORACLE_KEY" />;
+  }
+  return <DisputeGameWithKeys roundId={roundId} />;
+}
+
+function DisputeGameWithKeys({ roundId }: { roundId: number }) {
   const [round, setRound] = useState<RoundStatus | null>(null);
   const [dispute, setDispute] = useState<DisputeState | null>(null);
   const [commitment, setCommitment] = useState<PointSums | null>(null);
+  const [marginals, setMarginals] = useState<ContributorMarginals | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [log, setLog] = useState<string[]>([]);
@@ -84,7 +128,8 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
   const [validationOnChain, setValidationOnChain] = useState(false);
 
   const games = useCallback(() => {
-    const provider = new JsonRpcProvider(DEV_RPC_URL, undefined, { cacheTimeout: -1 });
+    if (!CHALLENGER_KEY || !ORACLE_KEY) throw new Error("this build holds no dispute keys");
+    const provider = new JsonRpcProvider(RPC_URL, undefined, { cacheTimeout: -1 });
     return {
       asChallenger: new Contract(ADDRESSES.DisputeGame, disputeGameAbi, new Wallet(CHALLENGER_KEY, provider)),
       asOracle: new Contract(ADDRESSES.DisputeGame, disputeGameAbi, new Wallet(ORACLE_KEY, provider)),
@@ -140,8 +185,14 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
     );
   }
 
-  const phases = PHASES;
-  const current = phaseIndex(dispute);
+  // A shares dispute is about one contributor's payout total rather than one
+  // step of the trace, so it bisects the permutations and ends differently.
+  const isShares = dispute?.kind === SHARES_DISPUTE;
+  const phases = isShares ? SHARES_PHASES : PHASES;
+  const current = isShares ? sharesPhaseIndex(dispute) : phaseIndex(dispute);
+  // Whoever the split actually paid: a contributor owed nothing has no total
+  // worth disputing.
+  const subject = (round.marginal_totals ?? []).findIndex((t) => t > 0);
   const resolved = dispute && isResolved(dispute.state);
 
   return (
@@ -180,6 +231,12 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
         <div className="mt-3">
           <CopyField label="Evaluation trace root" value={round.eval_trace_root} />
           <CopyField label="Trace steps" value={String(round.n_steps)} />
+          {round.marginal_totals && (
+            <CopyField
+              label="Payout totals the split comes from"
+              value={round.marginal_totals.map((t) => (t / 1e6).toFixed(4)).join("  ")}
+            />
+          )}
         </div>
       </section>
 
@@ -230,19 +287,52 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
         <h3 className="text-sm font-semibold text-ink">Next move</h3>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           {!dispute || resolved ? (
-            <button
-              disabled={busy !== null}
-              onClick={() =>
-                step("opening", async () => {
-                  const { asChallenger } = games();
-                  const id = await initiateDispute(asChallenger, roundId, round.eval_trace_root!, round.n_steps!, PROVIDER_DISPUTE);
-                  return `Dispute #${id} opened over ${round.n_steps} trace steps.`;
-                })
-              }
-              className="border border-tag bg-tag px-4 py-2 text-sm font-medium text-ground transition-opacity hover:opacity-90 disabled:opacity-50"
-            >
-              {busy ? "Working…" : resolved ? "Open another dispute" : "Open a dispute"}
-            </button>
+            <>
+              <button
+                disabled={busy !== null}
+                onClick={() =>
+                  step("opening", async () => {
+                    const { asChallenger } = games();
+                    const id = await initiateDispute(
+                      asChallenger,
+                      roundId,
+                      round.eval_trace_root!,
+                      round.n_steps!,
+                      PROVIDER_DISPUTE,
+                    );
+                    setCommitment(null);
+                    setMarginals(null);
+                    return `Dispute #${id} opened over ${round.n_steps} trace steps.`;
+                  })
+                }
+                className="border border-tag bg-tag px-4 py-2 text-sm font-medium text-ground transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {busy ? "Working…" : resolved ? "Dispute a step again" : "Dispute a step"}
+              </button>
+              <button
+                disabled={busy !== null || subject < 0}
+                title={subject < 0 ? "This round has no contributor with a payout to dispute" : undefined}
+                onClick={() =>
+                  step("opening", async () => {
+                    const { asChallenger } = games();
+                    const id = await initiateDispute(
+                      asChallenger,
+                      roundId,
+                      round.eval_trace_root!,
+                      round.n_steps!,
+                      SHARES_DISPUTE,
+                      subject,
+                    );
+                    setCommitment(null);
+                    setMarginals(null);
+                    return `Dispute #${id} opened over contributor ${subject}'s payout total.`;
+                  })
+                }
+                className="border border-ink px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-ground disabled:opacity-50"
+              >
+                {busy ? "Working…" : "Dispute the split"}
+              </button>
+            </>
           ) : dispute.state === "awaiting_response" ? (
             <button
               disabled={busy !== null}
@@ -304,6 +394,11 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
                   disabled={busy !== null}
                   onClick={() =>
                     step("committing", async () => {
+                      if (isShares) {
+                        const m = await commitMarginals(games().asOracle, roundId, dispute, dispute.subject, honest);
+                        setMarginals(m);
+                        return `Oracle committed ${m.cumulative.length} running marginals for contributor ${dispute.subject}${honest ? "" : ", one of them FALSE"}.`;
+                      }
                       const c = await commitSums(games().asOracle, roundId, dispute, POINT, honest);
                       setCommitment(c);
                       return `Oracle committed ${c.partial_sums.length} running totals${honest ? "" : ", one of them FALSE"}.`;
@@ -321,30 +416,37 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
             </>
           ) : dispute.state === "bisecting_trees" ? (
             <button
-              disabled={busy !== null || !commitment}
+              disabled={busy !== null || !(isShares ? marginals : commitment)}
               onClick={() =>
                 step("bisecting", async () => {
                   const mid = Math.floor((dispute.l2Lo + dispute.l2Hi) / 2);
-                  await bisectTrees(games().asChallenger, commitment!, dispute, true);
-                  return `Level 2: contested the left half at tree ${mid}.`;
+                  const sums = isShares ? marginals!.cumulative : commitment!.partial_sums;
+                  await bisectTrees(games().asChallenger, sums, dispute, true);
+                  return `Contested the left half at ${isShares ? "permutation" : "tree"} ${mid}.`;
                 })
               }
               className="border border-ink px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-ground disabled:opacity-50"
             >
-              {busy ? "Working…" : `Bisect trees [${dispute.l2Lo}, ${dispute.l2Hi})`}
+              {busy
+                ? "Working…"
+                : `Bisect ${isShares ? "permutations" : "trees"} [${dispute.l2Lo}, ${dispute.l2Hi})`}
             </button>
           ) : (
             <button
-              disabled={busy !== null || !commitment}
+              disabled={busy !== null || !(isShares ? marginals : commitment)}
               onClick={() =>
                 step("proving", async () => {
+                  if (isShares) {
+                    await proveMarginal(games().asOracle, roundId, dispute, marginals!);
+                    return `Chain checked the marginal in permutation ${dispute.isolatedTreeIdx}.`;
+                  }
                   await submitTreeProof(games().asOracle, roundId, dispute, commitment!);
                   return `Oracle proved its committed totals for tree ${dispute.isolatedTreeIdx}.`;
                 })
               }
               className="border border-ink px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-ground disabled:opacity-50"
             >
-              {busy ? "Working…" : "Replay the tree on-chain"}
+              {busy ? "Working…" : isShares ? "Check the marginal on-chain" : "Replay the tree on-chain"}
             </button>
           )}
         </div>
@@ -367,8 +469,11 @@ export function DisputeGamePage({ roundId }: { roundId: number }) {
 
         {dispute?.state === "awaiting_tree_proof" && (
           <p className="mt-3 text-xs leading-relaxed text-ink-soft">
-            Tree {dispute.isolatedTreeIdx} is isolated. The chain will replay it and compare against what the
-            oracle committed, so a lie is caught by execution, not by trust.
+            {isShares
+              ? `Permutation ${dispute.isolatedTreeIdx} is isolated. The chain will read the two trace steps
+                 this contributor's marginal is the difference of, and compare.`
+              : `Tree ${dispute.isolatedTreeIdx} is isolated. The chain will replay it and compare against what
+                 the oracle committed, so a lie is caught by execution, not by trust.`}
           </p>
         )}
       </section>

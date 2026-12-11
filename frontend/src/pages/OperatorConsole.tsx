@@ -2,16 +2,17 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Contract, JsonRpcProvider, Wallet } from "ethers";
 
 import { CopyField } from "../components/CopyField";
-import { getRoundStatus, lockShares, type RoundStatus } from "../lib/api";
+import { getPendingAdmissions, getRoundStatus, lockShares, type PendingAdmission, type RoundStatus } from "../lib/api";
 import { ADDRESSES } from "../lib/contracts";
 import contributorRegistryAbi from "../contracts/ContributorRegistry.abi.json";
 import modelRegistryAbi from "../contracts/ModelRegistry.abi.json";
 import modelMarketplaceAbi from "../contracts/ModelMarketplace.abi.json";
+import { demoKey, ORACLE_URL, RPC_URL } from "../lib/env";
 import { signOperatorAction } from "../lib/sign";
 
-const DEV_RPC_URL = "http://127.0.0.1:8545";
-// Hardhat account #0, which deploy.js records as the operator. Local only.
-const OPERATOR_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+// This console signs as the operator, so a build that holds no operator key
+// cannot offer it -- see lib/env.ts.
+const OPERATOR_KEY = demoKey("operator");
 
 type RoundPhase = "none" | "open" | "closed";
 
@@ -21,6 +22,8 @@ interface ChainState {
   seed: string;
   modelCommitted: boolean;
   validationCommitted: boolean;
+  totalsCommitted: boolean;
+  pendingAdmissions: PendingAdmission[];
   sharesPosted: boolean;
   proposedRoot: string;
   /** Seconds left before the published result may lock. */
@@ -32,6 +35,25 @@ interface ChainState {
 const ZERO = "0x0000000000000000000000000000000000000000000000000000000000000000";
 
 export function OperatorConsole({ roundId }: { roundId: number }) {
+  if (!OPERATOR_KEY) return <NoKey what="operator" does="drive a round" variable="VITE_OPERATOR_KEY" />;
+  return <OperatorConsoleWithKey roundId={roundId} />;
+}
+
+/** Says plainly that this build was given no key, rather than shipping one. */
+export function NoKey({ what, does, variable }: { what: string; does: string; variable: string }) {
+  return (
+    <div className="border border-rule bg-ground-raised px-6 py-8">
+      <p className="text-sm text-ink">This build holds no {what} key.</p>
+      <p className="mt-2 text-xs leading-relaxed text-ink-soft">
+        A deployed build only signs with a key given to it at build time, in <code>{variable}</code>, so that
+        nothing drainable ships in the bundle. Without one it cannot {does}. Run the portal locally against a
+        Hardhat node to use this page, or rebuild with your own key.
+      </p>
+    </div>
+  );
+}
+
+function OperatorConsoleWithKey({ roundId }: { roundId: number }) {
   const [chainState, setChainState] = useState<ChainState | null>(null);
   const [round, setRound] = useState<RoundStatus | null>(null);
   const [roundMissing, setRoundMissing] = useState(false);
@@ -41,8 +63,9 @@ export function OperatorConsole({ roundId }: { roundId: number }) {
   const [loading, setLoading] = useState(true);
 
   const contracts = useMemo(() => {
-    const provider = new JsonRpcProvider(DEV_RPC_URL, undefined, { cacheTimeout: -1 });
-    const operator = new Wallet(OPERATOR_KEY, provider);
+    // Non-null: OperatorConsole below renders this only when the key exists.
+    const provider = new JsonRpcProvider(RPC_URL, undefined, { cacheTimeout: -1 });
+    const operator = new Wallet(OPERATOR_KEY!, provider);
     return {
       operator,
       registry: new Contract(ADDRESSES.ContributorRegistry, contributorRegistryAbi, operator),
@@ -55,7 +78,7 @@ export function OperatorConsole({ roundId }: { roundId: number }) {
     setError(null);
     try {
       const { registry, models, marketplace } = contracts;
-      const [exists, open, seed, count, modelCommitted, sharesPosted, revealBlock, head, proposedRoot, proposedAt, window, latest, validationHash] = await Promise.all([
+      const [exists, open, seed, count, modelCommitted, sharesPosted, revealBlock, head, proposedRoot, proposedAt, window, latest, validationHash, totalsCount, pendingAdmissions] = await Promise.all([
         registry.roundExists(roundId) as Promise<boolean>,
         registry.registrationOpen(roundId) as Promise<boolean>,
         registry.seed(roundId) as Promise<string>,
@@ -69,6 +92,10 @@ export function OperatorConsole({ roundId }: { roundId: number }) {
         marketplace.CHALLENGE_WINDOW() as Promise<bigint>,
         contracts.operator.provider!.getBlock("latest"),
         models.validationHash(roundId) as Promise<string>,
+        models.totalsCount(roundId) as Promise<bigint>,
+        getPendingAdmissions(roundId)
+          .then((r) => r.pending)
+          .catch(() => [] as PendingAdmission[]),
       ]);
       setChainState({
         phase: !exists ? "none" : open ? "open" : "closed",
@@ -76,6 +103,8 @@ export function OperatorConsole({ roundId }: { roundId: number }) {
         seed,
         modelCommitted,
         validationCommitted: validationHash !== ZERO,
+        totalsCommitted: totalsCount > 0n,
+        pendingAdmissions,
         sharesPosted,
         proposedRoot,
         windowLeft: Math.max(0, Number(proposedAt + window) - latest!.timestamp),
@@ -148,6 +177,25 @@ export function OperatorConsole({ roundId }: { roundId: number }) {
       },
     },
     {
+      key: "admit",
+      label: "Admit the screened contributors",
+      done: cs.phase !== "open" || (cs.contributors > 0 && cs.pendingAdmissions.length === 0),
+      detail:
+        cs.pendingAdmissions.length > 0
+          ? `${cs.pendingAdmissions.length} staked contributor${cs.pendingAdmissions.length === 1 ? "" : "s"} waiting. The chain enforces the quality bar and records the score; it cannot recompute it.`
+          : "Admission order is the order the trace and the payout split count contributors in.",
+      cta: `Admit ${cs.pendingAdmissions.length}`,
+      action: async () => {
+        if (cs.pendingAdmissions.length === 0) throw new Error("nobody is waiting to be admitted");
+        for (const a of cs.pendingAdmissions) {
+          await (
+            await contracts.registry.admitContributor(roundId, a.address, a.score, a.admission_trace_root)
+          ).wait();
+        }
+        return `Admitted ${cs.pendingAdmissions.length} contributor(s).`;
+      },
+    },
+    {
       key: "close",
       label: "Close registration",
       done: cs.phase === "closed",
@@ -179,6 +227,18 @@ export function OperatorConsole({ roundId }: { roundId: number }) {
       },
     },
     {
+      key: "validation",
+      label: "Commit the validation set",
+      done: cs.validationCommitted,
+      detail: "Disputed scores are recomputed on-chain against it, so it has to be fixed there first.",
+      cta: "Commit validation set",
+      action: async () => {
+        if (!round?.validation_hash) throw new Error("the oracle has no validation set for this round yet");
+        await (await contracts.models.commitValidationSet(roundId, round.validation_hash)).wait();
+        return `Committed round ${roundId}'s validation set.`;
+      },
+    },
+    {
       key: "shapley",
       label: "Run the valuation",
       done: Boolean(round?.shapley_computed),
@@ -186,7 +246,7 @@ export function OperatorConsole({ roundId }: { roundId: number }) {
       cta: "Run Shapley",
       action: async () => {
         const signature = await signOperatorAction(contracts.operator, "run-shapley", roundId);
-        const res = await fetch(`/api/oracle/rounds/${roundId}/run-shapley`, {
+        const res = await fetch(`${ORACLE_URL}/oracle/rounds/${roundId}/run-shapley`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -202,15 +262,16 @@ export function OperatorConsole({ roundId }: { roundId: number }) {
       },
     },
     {
-      key: "validation",
-      label: "Commit the validation set",
-      done: cs.validationCommitted,
-      detail: "Disputed scores are recomputed on-chain against it, so it has to be fixed there first.",
-      cta: "Commit validation set",
+      key: "totals",
+      label: "Commit the payout totals",
+      done: cs.totalsCommitted,
+      detail:
+        "Each contributor's summed marginal contribution. The split is derived from these on-chain, so the operator never names it -- and any one of them can be disputed.",
+      cta: "Commit totals",
       action: async () => {
-        if (!round?.validation_hash) throw new Error("the oracle has no validation set for this round yet");
-        await (await contracts.models.commitValidationSet(roundId, round.validation_hash)).wait();
-        return `Committed round ${roundId}'s validation set.`;
+        if (!round?.marginal_totals) throw new Error("run the valuation first");
+        await (await contracts.models.commitTotals(roundId, round.marginal_totals)).wait();
+        return `Committed ${round.marginal_totals.length} payout totals.`;
       },
     },
     {
@@ -242,17 +303,13 @@ export function OperatorConsole({ roundId }: { roundId: number }) {
           await provider.send("evm_mine", []);
           return "Advanced local chain time past the challenge window.";
         }
+        // lock-shares still gates on the oracle's own checks (disputes lost,
+        // precision), but the numbers posted are the chain's: postShares derives
+        // the split from the committed totals.
         const signature = await signOperatorAction(contracts.operator, "lock-shares", roundId);
         const locked = await lockShares(roundId, signature);
-        await (
-          await contracts.marketplace.postShares(
-            roundId,
-            locked.contributors,
-            locked.share_bps,
-            round!.eval_trace_root,
-          )
-        ).wait();
-        return `Posted ${locked.contributors.length} shares (gap ~${locked.estimated_bps_gap} bps at K=${locked.k_rounds}).`;
+        await (await contracts.marketplace.postShares(roundId, round!.eval_trace_root)).wait();
+        return `Locked the split for ${locked.contributors.length} contributors (gap ~${locked.estimated_bps_gap} bps at K=${locked.k_rounds}).`;
       },
     },
   ];

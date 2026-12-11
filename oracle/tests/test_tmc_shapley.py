@@ -30,8 +30,8 @@ def test_committed_seed_is_deterministic():
 
 def test_different_seeds_diverge():
     n = 6
-    perm_a = get_permutation(int(SEED, 16) % 2**32, 0, n)
-    perm_b = get_permutation((int(SEED, 16) + 1) % 2**32, 0, n)
+    perm_a = get_permutation(SEED, 0, n)
+    perm_b = get_permutation("0x" + format(int(SEED, 16) + 1, "064x"), 0, n)
     assert perm_a != perm_b
 
 

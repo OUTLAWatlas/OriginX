@@ -13,6 +13,16 @@
       },
       {
         "internalType": "address",
+        "name": "_modelRegistry",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "_contributors",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
         "name": "_operator",
         "type": "address"
       }
@@ -226,6 +236,43 @@
   },
   {
     "inputs": [],
+    "name": "contributors",
+    "outputs": [
+      {
+        "internalType": "contract IContributorList",
+        "name": "",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "roundId",
+        "type": "uint256"
+      }
+    ],
+    "name": "derivedShares",
+    "outputs": [
+      {
+        "internalType": "address[]",
+        "name": "who",
+        "type": "address[]"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "bps",
+        "type": "uint256[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
     "name": "disputeGame",
     "outputs": [
       {
@@ -253,6 +300,19 @@
     "name": "flagPurchaseDispute",
     "outputs": [],
     "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "modelRegistry",
+    "outputs": [
+      {
+        "internalType": "contract ModelRegistry",
+        "name": "",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "view",
     "type": "function"
   },
   {
@@ -287,16 +347,6 @@
         "internalType": "uint256",
         "name": "roundId",
         "type": "uint256"
-      },
-      {
-        "internalType": "address[]",
-        "name": "contributors",
-        "type": "address[]"
-      },
-      {
-        "internalType": "uint256[]",
-        "name": "bps",
-        "type": "uint256[]"
       },
       {
         "internalType": "bytes32",

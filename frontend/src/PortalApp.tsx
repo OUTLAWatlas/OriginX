@@ -3,7 +3,7 @@ import type { Contract } from "ethers";
 import { Link } from "react-router-dom";
 
 import { ConnectWallet } from "./components/ConnectWallet";
-import { contributorRegistry, merkleDistributor, modelMarketplace, rewardToken } from "./lib/contracts";
+import { contributorRegistry, disputeGame, merkleDistributor, modelMarketplace, rewardToken } from "./lib/contracts";
 import { connectWallet, type ConnectedWallet } from "./lib/wallet";
 import { DisputeGamePage } from "./pages/DisputeGame";
 import { Marketplace } from "./pages/Marketplace";
@@ -24,6 +24,7 @@ export default function PortalApp() {
   const distributor: Contract | null = useMemo(() => (wallet ? merkleDistributor(wallet.signer) : null), [wallet]);
   const marketplace: Contract | null = useMemo(() => (wallet ? modelMarketplace(wallet.signer) : null), [wallet]);
   const token: Contract | null = useMemo(() => (wallet ? rewardToken(wallet.signer) : null), [wallet]);
+  const game: Contract | null = useMemo(() => (wallet ? disputeGame(wallet.signer) : null), [wallet]);
 
   async function handleConnect() {
     setConnecting(true);
@@ -94,7 +95,13 @@ export default function PortalApp() {
         ) : view === "dispute" ? (
           <DisputeGamePage roundId={roundId} />
         ) : view === "market" ? (
-          <Marketplace roundId={roundId} address={wallet.address} marketplace={marketplace!} token={token!} />
+          <Marketplace
+            roundId={roundId}
+            address={wallet.address}
+            marketplace={marketplace!}
+            token={token!}
+            game={game!}
+          />
         ) : view === "register" ? (
           <ContributorPortal
             roundId={roundId}

@@ -64,7 +64,11 @@ export function RegisterDatasetForm({ roundId, address, contributorRegistry, onR
       } else {
         setStage({
           name: "rejected",
-          reason: `Marginal contribution ${result.marginal_auc.toFixed(4)} is below the ${result.threshold} threshold -- this dataset looks redundant against what's already registered.`,
+          // Two separate gates, and saying the wrong one is worse than saying
+          // nothing: a weak dataset is not a redundant one.
+          reason: !result.quality_approved
+            ? `Quality score ${result.quality_score.toFixed(3)} is below this round's bar of ${result.quality_bar.toFixed(3)} -- on its own, this dataset does not predict well enough.`
+            : `Marginal contribution ${result.marginal_auc.toFixed(4)} is below the ${result.threshold} threshold -- this dataset looks redundant against what's already registered.`,
           marginal: result.marginal_auc,
         });
       }

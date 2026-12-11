@@ -3,6 +3,13 @@ pragma solidity ^0.8.20;
 
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "./DisputeGame.sol";
+import "./ModelRegistry.sol";
+
+/// @dev The ordered contributor list a round's split is apportioned over.
+interface IContributorList {
+    function contributorCount(uint256 roundId) external view returns (uint256);
+    function contributorList(uint256 roundId, uint256 index) external view returns (address);
+}
 
 /// @notice Buyer-funded per-round reward ledger. Replaces a one-shot fixed pool
 /// with an open-ended accrual model: a round's Shapley split (shareBps) locks once,
@@ -28,6 +35,8 @@ contract ModelMarketplace {
 
     IERC20 public immutable paymentToken;
     DisputeGame public immutable disputeGame;
+    ModelRegistry public immutable modelRegistry;
+    IContributorList public immutable contributors;
     address public immutable operator;
 
     uint256 public constant PURCHASE_HOLD = 2 days;
@@ -59,10 +68,77 @@ contract ModelMarketplace {
     event PurchaseRefunded(uint256 indexed purchaseId);
     event Claimed(address indexed contributor, uint256 amount);
 
-    constructor(address _paymentToken, address _disputeGame, address _operator) {
+    constructor(
+        address _paymentToken,
+        address _disputeGame,
+        address _modelRegistry,
+        address _contributors,
+        address _operator
+    ) {
         paymentToken = IERC20(_paymentToken);
         disputeGame = DisputeGame(_disputeGame);
+        modelRegistry = ModelRegistry(_modelRegistry);
+        contributors = IContributorList(_contributors);
         operator = _operator;
+    }
+
+    /// @notice The split this round would lock: derived here from the marginal
+    /// totals committed on ModelRegistry and the registration order, never
+    /// supplied by the operator.
+    ///
+    /// Largest-remainder (Hamilton) apportionment, so the shares sum to exactly
+    /// TOTAL_BPS. Must match oracle/shapley/shares.py. A negative total is
+    /// clipped to zero: data that made the model worse is owed nothing, but must
+    /// not claw value from the others.
+    function derivedShares(uint256 roundId) public view returns (address[] memory who, uint256[] memory bps) {
+        int256[] memory totals = modelRegistry.totals(roundId);
+        uint256 n = totals.length;
+        require(n > 0, "ModelMarketplace: round has no committed totals");
+        require(contributors.contributorCount(roundId) == n, "ModelMarketplace: totals do not cover the round");
+
+        uint256[] memory weight = new uint256[](n);
+        uint256 sum;
+        for (uint256 i = 0; i < n; i++) {
+            if (totals[i] > 0) weight[i] = uint256(totals[i]);
+            sum += weight[i];
+        }
+        require(sum > 0, "ModelMarketplace: no contributor has a positive total");
+
+        uint256[] memory all = new uint256[](n);
+        uint256[] memory remainder = new uint256[](n);
+        uint256 assigned;
+        for (uint256 i = 0; i < n; i++) {
+            uint256 scaled = weight[i] * TOTAL_BPS;
+            all[i] = scaled / sum;
+            remainder[i] = scaled % sum;
+            assigned += all[i];
+        }
+        // ponytail: O(n * leftover) scan for the biggest remainders, and leftover
+        // is below n. Sort if a round ever has thousands of contributors.
+        for (uint256 given = TOTAL_BPS - assigned; given > 0; given--) {
+            uint256 best;
+            for (uint256 i = 1; i < n; i++) {
+                if (remainder[i] > remainder[best]) best = i;
+            }
+            all[best]++;
+            remainder[best] = 0;
+        }
+
+        // A contributor owed nothing has no reason to be in the payout loop of
+        // every future purchase. Dropping them loses no bps, since they have none.
+        uint256 kept;
+        for (uint256 i = 0; i < n; i++) {
+            if (all[i] > 0) kept++;
+        }
+        who = new address[](kept);
+        bps = new uint256[](kept);
+        uint256 j;
+        for (uint256 i = 0; i < n; i++) {
+            if (all[i] == 0) continue;
+            who[j] = contributors.contributorList(roundId, i);
+            bps[j] = all[i];
+            j++;
+        }
     }
 
     /// @notice Publishes a round's evaluation trace and starts its challenge
@@ -81,15 +157,9 @@ contract ModelMarketplace {
     /// @dev Operator posts the oracle-computed, already-dispute-resolved split once
     /// per round -- same trust model as MerkleDistributor.postDistribution today.
     /// Permanently locked after this; see PROTOCOL.md s4.
-    function postShares(
-        uint256 roundId,
-        address[] calldata contributors,
-        uint256[] calldata bps,
-        bytes32 evalTraceRoot
-    ) external {
+    function postShares(uint256 roundId, bytes32 evalTraceRoot) external {
         require(msg.sender == operator, "ModelMarketplace: not operator");
         require(!roundLocked[roundId], "ModelMarketplace: already locked");
-        require(contributors.length == bps.length && contributors.length > 0, "ModelMarketplace: length mismatch");
         require(evalTraceRoot != bytes32(0), "ModelMarketplace: missing evaluation trace root");
         require(proposedRoot[roundId] == evalTraceRoot, "ModelMarketplace: result was not proposed");
         require(
@@ -97,20 +167,17 @@ contract ModelMarketplace {
         );
         require(!disputeGame.isBlocked(roundId, evalTraceRoot), "ModelMarketplace: result is disputed");
 
-        uint256 total;
-        for (uint256 i = 0; i < contributors.length; i++) {
-            require(shareBps[roundId][contributors[i]] == 0, "ModelMarketplace: duplicate contributor");
-            require(bps[i] > 0, "ModelMarketplace: zero share");
-            shareBps[roundId][contributors[i]] = bps[i];
-            total += bps[i];
+        (address[] memory who, uint256[] memory bps) = derivedShares(roundId);
+        for (uint256 i = 0; i < who.length; i++) {
+            require(shareBps[roundId][who[i]] == 0, "ModelMarketplace: duplicate contributor");
+            shareBps[roundId][who[i]] = bps[i];
         }
-        require(total == TOTAL_BPS, "ModelMarketplace: shares must sum to 10000 bps");
 
-        roundContributors[roundId] = contributors;
+        roundContributors[roundId] = who;
         roundEvalTraceRoot[roundId] = evalTraceRoot;
         roundLocked[roundId] = true;
 
-        emit SharesPosted(roundId, contributors.length);
+        emit SharesPosted(roundId, who.length);
     }
 
     function purchaseAccess(uint256 roundId, uint256 amount) external returns (uint256 purchaseId) {
@@ -188,9 +255,9 @@ contract ModelMarketplace {
 
     function _release(uint256 purchaseId, Purchase storage p) private {
         p.state = PurchaseState.RELEASED;
-        address[] storage contributors = roundContributors[p.roundId];
-        for (uint256 i = 0; i < contributors.length; i++) {
-            address c = contributors[i];
+        address[] storage paid = roundContributors[p.roundId];
+        for (uint256 i = 0; i < paid.length; i++) {
+            address c = paid[i];
             claimable[c] += (p.amount * shareBps[p.roundId][c]) / TOTAL_BPS;
         }
         emit PurchaseReleased(purchaseId);

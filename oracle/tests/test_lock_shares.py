@@ -23,17 +23,20 @@ def _reset_store():
     yield
 
 
-def _round_with_shapley(monkeypatch, addresses, values):
+def _round_with_shapley(monkeypatch, addresses, values, k_rounds=200):
+    """`values` are Shapley values; the round stores the integer marginal totals
+    they average, which is what the split is apportioned from."""
     resp = client.post("/oracle/commit-model", json={"trees": [{"nodeid": 0, "leaf": 1.0}], "max_depth": 6})
     round_id = resp.json()["round_id"]
     r = store.get_round(round_id)
     r.shapley_values = values
+    r.marginal_totals = [round(v * k_rounds * 1_000_000) for v in values]
     r.from_chain = True
     r.contributor_addresses = addresses
     r.eval_trace_root = b"r" * 32
     # K=200 per contributor: comfortably inside the default precision tolerance,
     # so these tests exercise the dispute gate rather than the K gate.
-    r.tuple_hashes = [b"h" * 32] * (200 * len(addresses))
+    r.tuple_hashes = [b"h" * 32] * (k_rounds * len(addresses))
     return round_id
 
 

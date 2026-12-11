@@ -1,0 +1,10 @@
+# The portal holds no secrets and talks only to a chain RPC and the oracle,
+# but it does sign transactions, so make framing and sniffing explicit.
+/*
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+# Vite fingerprints these filenames, so they can be cached indefinitely.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

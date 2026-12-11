@@ -8,6 +8,11 @@
       },
       {
         "internalType": "address",
+        "name": "_seedSource",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
         "name": "_treasury",
         "type": "address"
       }
@@ -184,6 +189,31 @@
       {
         "indexed": false,
         "internalType": "uint256",
+        "name": "permutation",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "int256",
+        "name": "marginal",
+        "type": "int256"
+      }
+    ],
+    "name": "MarginalProven",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "disputeId",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
         "name": "point",
         "type": "uint256"
       }
@@ -228,6 +258,19 @@
     ],
     "name": "TreasuryWithdrawn",
     "type": "event"
+  },
+  {
+    "inputs": [],
+    "name": "EMPTY_SCORE",
+    "outputs": [
+      {
+        "internalType": "int256",
+        "name": "",
+        "type": "int256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
   },
   {
     "inputs": [],
@@ -555,6 +598,11 @@
       },
       {
         "internalType": "uint256",
+        "name": "subject",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
         "name": "isolatedTreeIdx",
         "type": "uint256"
       },
@@ -638,6 +686,11 @@
         "internalType": "enum DisputeGame.DisputeKind",
         "name": "kind",
         "type": "uint8"
+      },
+      {
+        "internalType": "uint256",
+        "name": "subject",
+        "type": "uint256"
       }
     ],
     "name": "initiateDispute",
@@ -686,6 +739,133 @@
       }
     ],
     "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "disputeId",
+        "type": "uint256"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "permutation",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "position",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "contributor",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "score",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "modelRoot",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "uint256",
+            "name": "nTrees",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "predictionsHash",
+            "type": "bytes32"
+          }
+        ],
+        "internalType": "struct DisputeGame.Step",
+        "name": "stepAt",
+        "type": "tuple"
+      },
+      {
+        "internalType": "bytes32[]",
+        "name": "stepAtProof",
+        "type": "bytes32[]"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "permutation",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "position",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "contributor",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "score",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "modelRoot",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "uint256",
+            "name": "nTrees",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "predictionsHash",
+            "type": "bytes32"
+          }
+        ],
+        "internalType": "struct DisputeGame.Step",
+        "name": "stepBefore",
+        "type": "tuple"
+      },
+      {
+        "internalType": "bytes32[]",
+        "name": "stepBeforeProof",
+        "type": "bytes32[]"
+      },
+      {
+        "internalType": "int256",
+        "name": "sumBefore",
+        "type": "int256"
+      },
+      {
+        "internalType": "bytes32[]",
+        "name": "sumBeforeProof",
+        "type": "bytes32[]"
+      },
+      {
+        "internalType": "int256",
+        "name": "sumAt",
+        "type": "int256"
+      },
+      {
+        "internalType": "bytes32[]",
+        "name": "sumAtProof",
+        "type": "bytes32[]"
+      }
+    ],
+    "name": "proveMarginal",
+    "outputs": [],
+    "stateMutability": "nonpayable",
     "type": "function"
   },
   {
@@ -787,6 +967,19 @@
     "name": "revealStep",
     "outputs": [],
     "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "seedSource",
+    "outputs": [
+      {
+        "internalType": "contract ISeedSource",
+        "name": "",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "view",
     "type": "function"
   },
   {

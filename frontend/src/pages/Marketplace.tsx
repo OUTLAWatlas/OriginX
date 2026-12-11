@@ -4,10 +4,11 @@ import { formatEther, parseEther } from "ethers";
 
 import { CopyField } from "../components/CopyField";
 import { Stamp } from "../components/Stamp";
-import { getRoundStatus } from "../lib/api";
+import { getRoundStatus, type RoundStatus } from "../lib/api";
 import { shortAddress } from "../lib/format";
 import {
   claim,
+  disputePurchase,
   fetchChainNowMs,
   fetchClaimable,
   fetchMyPurchases,
@@ -23,9 +24,11 @@ interface MarketplaceProps {
   address: string;
   marketplace: Contract;
   token: Contract;
+  /** The buyer's own wallet on the dispute game, for challenging a purchase. */
+  game: Contract;
 }
 
-type Busy = null | "approving" | "purchasing" | "settling" | "claiming";
+type Busy = null | "approving" | "purchasing" | "settling" | "claiming" | "disputing";
 
 function countdown(ms: number, nowMs: number): string {
   const left = ms - nowMs;
@@ -35,7 +38,7 @@ function countdown(ms: number, nowMs: number): string {
   return hours > 0 ? `${hours}h ${minutes}m remaining` : `${minutes}m remaining`;
 }
 
-export function Marketplace({ roundId, address, marketplace, token }: MarketplaceProps) {
+export function Marketplace({ roundId, address, marketplace, token, game }: MarketplaceProps) {
   const [shares, setShares] = useState<RoundShares | null>(null);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [claimable, setClaimable] = useState<bigint>(0n);
@@ -46,17 +49,28 @@ export function Marketplace({ roundId, address, marketplace, token }: Marketplac
   const [error, setError] = useState<string | null>(null);
   const [roundMissing, setRoundMissing] = useState(false);
   const [chainNowMs, setChainNowMs] = useState(() => Date.now());
+  const [round, setRound] = useState<RoundStatus | null>(null);
+  const [oracleReachable, setOracleReachable] = useState(true);
 
   const refresh = useCallback(async () => {
     setError(null);
     try {
       // Same gate the portal uses: a round the oracle never heard of must not
       // render on-chain state as if it belonged to that round.
-      await getRoundStatus(roundId).catch((err) => {
+      // Everything this page shows -- the locked split, purchases, earnings --
+      // is read from the chain. The oracle is needed only to open a dispute, so
+      // an oracle that is asleep or unreachable costs the Dispute button and
+      // nothing else.
+      let status: RoundStatus | null = null;
+      try {
+        status = await getRoundStatus(roundId);
+        setOracleReachable(true);
+      } catch (err) {
         if (err instanceof Error && err.message.includes("not found")) throw new Error("__missing__");
-        throw err;
-      });
+        setOracleReachable(false);
+      }
       setRoundMissing(false);
+      setRound(status);
       const [s, p, c, b, now] = await Promise.all([
         fetchRoundShares(marketplace, roundId),
         fetchMyPurchases(marketplace, address),
@@ -190,6 +204,12 @@ export function Marketplace({ roundId, address, marketplace, token }: Marketplac
       {/* Purchases in flight */}
       <section className="border border-rule bg-ground-raised p-6">
         <h3 className="text-sm font-semibold text-ink">Your purchases</h3>
+        {!oracleReachable && (
+          <p className="mt-2 text-xs leading-relaxed text-ink-faint">
+            The oracle is not reachable, so a purchase cannot be disputed from here. Everything else on this
+            page is read from the chain and is unaffected.
+          </p>
+        )}
         {purchases.length === 0 ? (
           <p className="mt-2 text-sm text-ink-soft">Nothing purchased from this marketplace yet.</p>
         ) : (
@@ -202,6 +222,26 @@ export function Marketplace({ roundId, address, marketplace, token }: Marketplac
                   round {p.roundId} ·{" "}
                   {p.state === "held" ? countdown(p.releaseAtMs, chainNowMs) : p.state === "disputed" ? `disputed (#${p.disputeId})` : p.state}
                 </span>
+                {p.state === "held" && chainNowMs < p.releaseAtMs && (
+                  <button
+                    disabled={busy !== null || !round?.eval_trace_root}
+                    title={
+                      round?.eval_trace_root
+                        ? "Opens a dispute over this round and holds the payment until it resolves"
+                        : oracleReachable
+                          ? "The oracle has published no trace for this round, so there is nothing to dispute"
+                          : "Disputing needs the oracle, which is not reachable right now"
+                    }
+                    onClick={() =>
+                      run("disputing", async () => {
+                        await disputePurchase(game, marketplace, p, round!.eval_trace_root!, round!.n_steps!);
+                      })
+                    }
+                    className="shrink-0 rounded-sm border border-rule px-3 py-1.5 text-xs font-medium text-ink-soft transition-colors hover:border-ink hover:text-ink disabled:opacity-40"
+                  >
+                    {busy === "disputing" ? "Opening…" : "Dispute"}
+                  </button>
+                )}
                 {p.state === "held" && chainNowMs >= p.releaseAtMs && (
                   <button
                     disabled={busy !== null}

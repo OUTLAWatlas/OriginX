@@ -1,248 +1,256 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
-const { buildRound, player } = require("./helpers/dispute");
+const { MIN_BOND, KIND, setupRound, player } = require("./helpers/dispute");
 
 const PURCHASE_HOLD = 2 * 24 * 3600;
+const CHALLENGE_WINDOW = 2 * 24 * 3600;
+const TOTAL_BPS = 10_000n;
 
 describe("ModelMarketplace", function () {
-  const MIN_BOND = ethers.parseEther("0.01");
-  const ROUND_ID = 1;
-  // The round's evaluation trace, shared: the root posted with the split has to
-  // be the same tree a dispute bisects, or no honest dispute could ever match.
-  // It claims a score its predictions do not give, so a dispute that gets as
-  // far as the reveal catches it.
-  const ROUND = buildRound({ score: 123n });
-  const ROUND_TRACE_ROOT = ROUND.traceRoot;
-
-  async function deploy() {
-    const [operator, alice, bob, buyer] = await ethers.getSigners();
+  /**
+   * A round plus a marketplace pointed at the same registries. The split is
+   * derived from the round's committed totals, so the operator never names it.
+   */
+  async function deploy(options = {}) {
+    const r = await setupRound(options);
+    const buyer = (await ethers.getSigners())[2];
 
     const token = await (await ethers.getContractFactory("TestToken")).deploy(ethers.parseEther("1000"));
-    const modelRegistry = await (await ethers.getContractFactory("ModelRegistry")).deploy(operator.address);
-    const disputeGame = await (
-      await ethers.getContractFactory("DisputeGame")
-    ).deploy(await modelRegistry.getAddress(), operator.address);
     const marketplace = await (
       await ethers.getContractFactory("ModelMarketplace")
-    ).deploy(await token.getAddress(), await disputeGame.getAddress(), operator.address);
+    ).deploy(
+      await token.getAddress(),
+      await r.disputeGame.getAddress(),
+      await r.modelRegistry.getAddress(),
+      await r.contributorRegistry.getAddress(),
+      r.operator.address
+    );
 
-    await token.connect(operator).transfer(buyer.address, ethers.parseEther("100"));
+    await token.connect(r.operator).transfer(buyer.address, ethers.parseEther("100"));
     await token.connect(buyer).approve(await marketplace.getAddress(), ethers.parseEther("100"));
 
-    return { operator, alice, bob, buyer, token, modelRegistry, disputeGame, marketplace };
+    const publish = async () => {
+      await marketplace.connect(r.operator).proposeResult(r.roundId, r.traceRoot);
+      await time.increase(CHALLENGE_WINDOW + 1);
+    };
+    const lock = async () => {
+      await publish();
+      await marketplace.connect(r.operator).postShares(r.roundId, r.traceRoot);
+    };
+
+    return { ...r, buyer, token, marketplace, publish, lock };
   }
 
-  const CHALLENGE_WINDOW = 2 * 24 * 3600;
+  it("derives the split from the committed totals and locks it once", async function () {
+    const { roundId, traceRoot, marketplace, operator, lock } = await deploy();
 
-  async function publish(marketplace, operator) {
-    await marketplace.connect(operator).proposeResult(ROUND_ID, ROUND_TRACE_ROOT);
-    await time.increase(CHALLENGE_WINDOW + 1);
-  }
+    const [who, bps] = await marketplace.derivedShares(roundId);
+    expect(bps.reduce((a, b) => a + b, 0n)).to.equal(TOTAL_BPS);
 
-  async function postShares(marketplace, operator, alice, bob, aliceBps = 6000, bobBps = 4000) {
-    if (!(await marketplace.roundLocked(ROUND_ID))) await publish(marketplace, operator);
-    await marketplace
-      .connect(operator)
-      .postShares(ROUND_ID, [alice.address, bob.address], [aliceBps, bobBps], ROUND_TRACE_ROOT);
-  }
+    await lock();
+    expect(await marketplace.roundLocked(roundId)).to.equal(true);
+    for (const [i, address] of who.entries()) {
+      expect(await marketplace.shareBps(roundId, address)).to.equal(bps[i]);
+    }
 
-  it("locks a round's split once and rejects a second post", async function () {
-    const { operator, alice, bob, marketplace } = await deploy();
-    await postShares(marketplace, operator, alice, bob);
+    await expect(marketplace.connect(operator).postShares(roundId, traceRoot)).to.be.revertedWith(
+      "ModelMarketplace: already locked"
+    );
+  });
 
-    expect(await marketplace.shareBps(ROUND_ID, alice.address)).to.equal(6000n);
-    expect(await marketplace.roundLocked(ROUND_ID)).to.equal(true);
+  it("gives leftover bps to the largest remainders and drops non-positive totals", async function () {
+    const even = await deploy({ overrideTotals: [1, 1, 1] });
+    const [, evenBps] = await even.marketplace.derivedShares(even.roundId);
+    // 10000 does not divide by three: the odd basis point goes to the first.
+    expect(evenBps.map(Number)).to.deep.equal([3334, 3333, 3333]);
 
-    await expect(postShares(marketplace, operator, alice, bob)).to.be.revertedWith("ModelMarketplace: already locked");
+    const skewed = await deploy({ overrideTotals: [-5, 3, 1] });
+    const [who, bps] = await skewed.marketplace.derivedShares(skewed.roundId);
+    // A contributor who made the model worse is owed nothing and leaves the
+    // payout loop, but cannot claw value from the rest.
+    expect(who).to.deep.equal(skewed.contributorSigners.slice(1, 3).map((s) => s.address));
+    expect(bps.map(Number)).to.deep.equal([7500, 2500]);
+  });
+
+  it("refuses to post a split for a round with no committed totals", async function () {
+    const { roundId, traceRoot, marketplace, operator, publish } = await deploy({ commitTotals: false });
+    await publish();
+    await expect(marketplace.connect(operator).postShares(roundId, traceRoot)).to.be.revertedWith(
+      "ModelMarketplace: round has no committed totals"
+    );
   });
 
   describe("challenge window", function () {
-    const post = (m, operator, alice) =>
-      m.connect(operator).postShares(ROUND_ID, [alice.address], [10000], ROUND_TRACE_ROOT);
-
     it("refuses to lock a result that was never proposed, or too early", async function () {
-      const { operator, alice, marketplace } = await deploy();
-      await expect(post(marketplace, operator, alice)).to.be.revertedWith("ModelMarketplace: result was not proposed");
+      const { roundId, traceRoot, marketplace, operator } = await deploy();
+      const post = () => marketplace.connect(operator).postShares(roundId, traceRoot);
 
-      await marketplace.connect(operator).proposeResult(ROUND_ID, ROUND_TRACE_ROOT);
-      await expect(post(marketplace, operator, alice)).to.be.revertedWith(
-        "ModelMarketplace: challenge window still open"
-      );
+      await expect(post()).to.be.revertedWith("ModelMarketplace: result was not proposed");
+
+      await marketplace.connect(operator).proposeResult(roundId, traceRoot);
+      await expect(post()).to.be.revertedWith("ModelMarketplace: challenge window still open");
 
       await time.increase(CHALLENGE_WINDOW + 1);
-      await post(marketplace, operator, alice);
+      await post();
     });
 
     it("refuses to lock while a provider dispute is open, and after the oracle loses it", async function () {
-      const { operator, alice, buyer, modelRegistry, disputeGame, marketplace } = await deploy();
-      await modelRegistry.connect(operator).commitValidationSet(ROUND_ID, ROUND.validationHash);
-      await marketplace.connect(operator).proposeResult(ROUND_ID, ROUND_TRACE_ROOT);
-      await disputeGame.connect(buyer).initiateDispute(ROUND_ID, ROUND_TRACE_ROOT, 4, 0, { value: MIN_BOND });
+      const r = await deploy();
+      const post = () => r.marketplace.connect(r.operator).postShares(r.roundId, r.traceRoot);
+      await r.marketplace.connect(r.operator).proposeResult(r.roundId, r.traceRoot);
+      await player(r).open();
       await time.increase(CHALLENGE_WINDOW + 1);
 
-      await expect(post(marketplace, operator, alice)).to.be.revertedWith("ModelMarketplace: result is disputed");
-      await disputeGame.resolveTimeout(1); // oracle never answered: challenger wins
-      await expect(post(marketplace, operator, alice)).to.be.revertedWith("ModelMarketplace: result is disputed");
+      await expect(post()).to.be.revertedWith("ModelMarketplace: result is disputed");
+      await r.disputeGame.resolveTimeout(1); // oracle never answered: challenger wins
+      await expect(post()).to.be.revertedWith("ModelMarketplace: result is disputed");
     });
 
     it("locks once the oracle has won the dispute", async function () {
-      const { operator, alice, buyer, modelRegistry, disputeGame, marketplace } = await deploy();
-      await modelRegistry.connect(operator).commitValidationSet(ROUND_ID, ROUND.validationHash);
-      await marketplace.connect(operator).proposeResult(ROUND_ID, ROUND_TRACE_ROOT);
-      await disputeGame.connect(buyer).initiateDispute(ROUND_ID, ROUND_TRACE_ROOT, 4, 0, { value: MIN_BOND });
-      await disputeGame.connect(operator).respondToDispute(1, { value: MIN_BOND });
+      const r = await deploy();
+      await r.marketplace.connect(r.operator).proposeResult(r.roundId, r.traceRoot);
+      const game = player(r);
+      await game.open();
+      await game.respond();
       await time.increase(CHALLENGE_WINDOW + 1);
-      await disputeGame.resolveTimeout(1); // challenger walked away: oracle wins
+      await r.disputeGame.resolveTimeout(1); // challenger walked away: oracle wins
 
-      await post(marketplace, operator, alice);
+      await r.marketplace.connect(r.operator).postShares(r.roundId, r.traceRoot);
     });
   });
 
-  it("rejects shares that don't sum to 10000 bps", async function () {
-    const { operator, alice, bob, marketplace } = await deploy();
-    await publish(marketplace, operator);
-    await expect(
-      marketplace.connect(operator).postShares(ROUND_ID, [alice.address, bob.address], [6000, 3000], ROUND_TRACE_ROOT)
-    ).to.be.revertedWith("ModelMarketplace: shares must sum to 10000 bps");
-  });
-
   it("rejects purchases against a round that hasn't locked yet", async function () {
-    const { buyer, marketplace } = await deploy();
-    await expect(marketplace.connect(buyer).purchaseAccess(ROUND_ID, ethers.parseEther("10"))).to.be.revertedWith(
+    const { roundId, buyer, marketplace } = await deploy();
+    await expect(marketplace.connect(buyer).purchaseAccess(roundId, ethers.parseEther("10"))).to.be.revertedWith(
       "ModelMarketplace: round not locked yet"
     );
   });
 
-  it("releases a purchase after the hold expires, split by locked shares", async function () {
-    const { operator, alice, bob, buyer, token, marketplace } = await deploy();
-    await postShares(marketplace, operator, alice, bob);
+  it("releases a purchase after the hold expires, split by the derived shares", async function () {
+    const { roundId, buyer, token, marketplace, lock } = await deploy();
+    await lock();
+    const [who, bps] = await marketplace.derivedShares(roundId);
 
     const amount = ethers.parseEther("10");
-    await marketplace.connect(buyer).purchaseAccess(ROUND_ID, amount);
+    await marketplace.connect(buyer).purchaseAccess(roundId, amount);
 
     await expect(marketplace.settlePurchase(1)).to.be.revertedWith("ModelMarketplace: still on hold");
 
     await time.increase(PURCHASE_HOLD + 1);
     await expect(marketplace.settlePurchase(1)).to.emit(marketplace, "PurchaseReleased").withArgs(1);
 
-    expect(await marketplace.claimable(alice.address)).to.equal((amount * 6000n) / 10000n);
-    expect(await marketplace.claimable(bob.address)).to.equal((amount * 4000n) / 10000n);
+    const owed = (amount * bps[0]) / TOTAL_BPS;
+    expect(await marketplace.claimable(who[0])).to.equal(owed);
 
-    await expect(marketplace.connect(alice).claim())
-      .to.emit(marketplace, "Claimed")
-      .withArgs(alice.address, (amount * 6000n) / 10000n);
-    expect(await token.balanceOf(alice.address)).to.equal((amount * 6000n) / 10000n);
+    const first = await ethers.getSigner(who[0]);
+    await expect(marketplace.connect(first).claim()).to.emit(marketplace, "Claimed").withArgs(who[0], owed);
+    expect(await token.balanceOf(who[0])).to.equal(owed);
   });
 
   it("accrues across multiple purchases instead of requiring one fixed pool", async function () {
-    const { operator, alice, bob, buyer, marketplace } = await deploy();
-    await postShares(marketplace, operator, alice, bob);
+    const { roundId, buyer, marketplace, lock } = await deploy();
+    await lock();
+    const [who, bps] = await marketplace.derivedShares(roundId);
 
-    await marketplace.connect(buyer).purchaseAccess(ROUND_ID, ethers.parseEther("10"));
+    await marketplace.connect(buyer).purchaseAccess(roundId, ethers.parseEther("10"));
     await time.increase(PURCHASE_HOLD + 1);
     await marketplace.settlePurchase(1);
 
-    await marketplace.connect(buyer).purchaseAccess(ROUND_ID, ethers.parseEther("5"));
+    await marketplace.connect(buyer).purchaseAccess(roundId, ethers.parseEther("5"));
     await time.increase(PURCHASE_HOLD + 1);
     await marketplace.settlePurchase(2);
 
     // Two buyers, same round, same locked split -- both purchases pool into it.
-    expect(await marketplace.claimable(alice.address)).to.equal(ethers.parseEther("9")); // 60% of 15
+    expect(await marketplace.claimable(who[0])).to.equal((ethers.parseEther("15") * bps[0]) / TOTAL_BPS);
   });
 
   describe("buyer disputes", function () {
-    // With `oracleWins` the buyer stops after the oracle answers, and loses by
-    // timeout later. Otherwise the reveal exposes the false score at once.
-    async function openDispute(
-      { disputeGame, modelRegistry, operator, buyer },
-      disputeKind,
-      { oracleWins = false, round = ROUND } = {},
-    ) {
-      await modelRegistry.connect(operator).commitValidationSet(ROUND_ID, round.validationHash);
-
-      const game = player(disputeGame, round, buyer, operator);
-      await game.open(disputeKind);
+    /**
+     * With `oracleWins` the buyer stops after the oracle answers and loses by
+     * timeout. Otherwise the reveal exposes the round's false score at once.
+     */
+    async function openDispute(r, kind, { oracleWins = false, round = r } = {}) {
+      const game = player(round, { challenger: r.buyer });
+      await game.open(kind);
       await game.respond();
       if (!oracleWins) {
-        await game.bisectTrace();
-        await game.reveal();
+        await game.bisectTrace(0);
+        await game.reveal(0);
       }
       return 1;
     }
 
     it("refunds the buyer when their dispute wins", async function () {
-      const { operator, alice, bob, buyer, token, disputeGame, modelRegistry, marketplace } = await deploy();
-      await postShares(marketplace, operator, alice, bob);
+      // A round whose posted score does not follow from its own predictions.
+      const r = await deploy({ scoreLie: { step: 0, score: 123n } });
+      await r.lock();
 
       const amount = ethers.parseEther("10");
-      await marketplace.connect(buyer).purchaseAccess(ROUND_ID, amount);
-      const balanceBefore = await token.balanceOf(buyer.address);
+      await r.marketplace.connect(r.buyer).purchaseAccess(r.roundId, amount);
+      const balanceBefore = await r.token.balanceOf(r.buyer.address);
+      const [who] = await r.marketplace.derivedShares(r.roundId);
 
-      // DisputeKind.BUYER = 1.
-      const disputeId = await openDispute({ disputeGame, modelRegistry, operator, buyer }, 1);
+      const disputeId = await openDispute(r, KIND.BUYER);
 
-      await marketplace.connect(buyer).flagPurchaseDispute(1, disputeId);
-      await expect(marketplace.settlePurchase(1))
-        .to.emit(marketplace, "PurchaseRefunded")
-        .withArgs(1);
+      await r.marketplace.connect(r.buyer).flagPurchaseDispute(1, disputeId);
+      await expect(r.marketplace.settlePurchase(1)).to.emit(r.marketplace, "PurchaseRefunded").withArgs(1);
 
-      expect(await token.balanceOf(buyer.address)).to.equal(balanceBefore + amount);
-      expect(await marketplace.claimable(alice.address)).to.equal(0n);
+      expect(await r.token.balanceOf(r.buyer.address)).to.equal(balanceBefore + amount);
+      expect(await r.marketplace.claimable(who[0])).to.equal(0);
     });
 
     it("refuses to refund a purchase using a dispute about a different round", async function () {
       // The exploit this closes: buy round 1, win a dispute about some other
       // round, have this purchase refunded, and keep the access for nothing.
-      const { operator, alice, bob, buyer, disputeGame, modelRegistry, marketplace } = await deploy();
-      await postShares(marketplace, operator, alice, bob);
-      await marketplace.connect(buyer).purchaseAccess(ROUND_ID, ethers.parseEther("10"));
+      const r = await deploy({ scoreLie: { step: 0, score: 123n } });
+      await r.lock();
+      await r.marketplace.connect(r.buyer).purchaseAccess(r.roundId, ethers.parseEther("10"));
 
-      const disputeId = await openDispute({ disputeGame, modelRegistry, operator, buyer }, 1, {
-        round: buildRound({ score: 123n, salt: 100 }), // a different round's trace
-      });
+      const other = await setupRound({ roundId: 2, scoreLie: { step: 0, score: 123n } });
+      const disputeId = await openDispute(r, KIND.BUYER, { round: other });
 
-      await expect(marketplace.connect(buyer).flagPurchaseDispute(1, disputeId)).to.be.revertedWith(
+      await expect(r.marketplace.connect(r.buyer).flagPurchaseDispute(1, disputeId)).to.be.revertedWith(
         "ModelMarketplace: dispute is about a different round"
       );
     });
 
     it("refuses to refund a purchase using a provider dispute", async function () {
-      const { operator, alice, bob, buyer, disputeGame, modelRegistry, marketplace } = await deploy();
-      await postShares(marketplace, operator, alice, bob);
-      await marketplace.connect(buyer).purchaseAccess(ROUND_ID, ethers.parseEther("10"));
+      const r = await deploy({ scoreLie: { step: 0, score: 123n } });
+      await r.lock();
+      await r.marketplace.connect(r.buyer).purchaseAccess(r.roundId, ethers.parseEther("10"));
 
       // Right round, right winner, wrong kind: a provider dispute is about an
       // undervalued contributor, and must not buy anyone a refund.
-      const disputeId = await openDispute({ disputeGame, modelRegistry, operator, buyer }, 0);
+      const disputeId = await openDispute(r, KIND.PROVIDER);
 
-      await expect(marketplace.connect(buyer).flagPurchaseDispute(1, disputeId)).to.be.revertedWith(
+      await expect(r.marketplace.connect(r.buyer).flagPurchaseDispute(1, disputeId)).to.be.revertedWith(
         "ModelMarketplace: not a buyer dispute"
       );
     });
 
-    it("rejects a split posted without the round's trace root", async function () {
-      const { operator, alice, bob, marketplace } = await deploy();
-      await expect(
-        marketplace.connect(operator).postShares(ROUND_ID, [alice.address, bob.address], [6000, 4000], ethers.ZeroHash)
-      ).to.be.revertedWith("ModelMarketplace: missing evaluation trace root");
-    });
-
     it("releases to contributors when the buyer's dispute loses", async function () {
-      const { operator, alice, bob, buyer, disputeGame, modelRegistry, marketplace } = await deploy();
-      await postShares(marketplace, operator, alice, bob);
+      const r = await deploy();
+      await r.lock();
+      const [who, bps] = await r.marketplace.derivedShares(r.roundId);
 
       const amount = ethers.parseEther("10");
-      await marketplace.connect(buyer).purchaseAccess(ROUND_ID, amount);
+      await r.marketplace.connect(r.buyer).purchaseAccess(r.roundId, amount);
 
-      const disputeId = await openDispute({ disputeGame, modelRegistry, operator, buyer }, 1, { oracleWins: true });
-
-      await marketplace.connect(buyer).flagPurchaseDispute(1, disputeId);
+      const disputeId = await openDispute(r, KIND.BUYER, { oracleWins: true });
+      await r.marketplace.connect(r.buyer).flagPurchaseDispute(1, disputeId);
       await time.increase(PURCHASE_HOLD + 1);
-      await disputeGame.resolveTimeout(disputeId); // the buyer walked away
-      await expect(marketplace.settlePurchase(1)).to.emit(marketplace, "PurchaseReleased").withArgs(1);
+      await r.disputeGame.resolveTimeout(disputeId); // the buyer walked away
 
-      expect(await marketplace.claimable(alice.address)).to.equal((amount * 6000n) / 10000n);
+      await expect(r.marketplace.settlePurchase(1)).to.emit(r.marketplace, "PurchaseReleased").withArgs(1);
+      expect(await r.marketplace.claimable(who[0])).to.equal((amount * bps[0]) / TOTAL_BPS);
+    });
+
+    it("rejects a split posted without the round's trace root", async function () {
+      const { roundId, marketplace, operator } = await deploy();
+      await expect(marketplace.connect(operator).postShares(roundId, ethers.ZeroHash)).to.be.revertedWith(
+        "ModelMarketplace: missing evaluation trace root"
+      );
     });
   });
 });

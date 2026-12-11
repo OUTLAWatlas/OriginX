@@ -28,13 +28,12 @@ from eth_abi import encode
 
 from merkle.eval_trace_tree import build_eval_trace_tree, eval_trace_proof, tuple_hash
 from merkle.partial_sum_tree import build_partial_sum_tree, partial_sum_proof
-from shapley.tmc_shapley import get_permutation, seed_to_int, tmc_shapley
+from shapley.tmc_shapley import get_permutation, tmc_shapley
 from shapley.tree_serializer import model_tree_proof, serialize_tree_to_calldata
 from shapley.verifiable import VerifiableUtility, auc_score, commit_validation, running_sums
 
 CONTRACTS_DIR = Path(__file__).resolve().parents[2] / "contracts"
 RPC_URL = os.environ.get("ORACLE_RPC_URL", "http://127.0.0.1:8545")
-SEED_HEX = "0x" + "cd" * 32
 K_ROUNDS = 6
 N_CONTRIBUTORS = 3
 MIN_BOND_ETH = 0.01
@@ -71,6 +70,32 @@ def build_synthetic_contributors(n: int):
     return datasets, val_X, val_y
 
 
+def open_round_and_reveal_seed(w3: Web3, operator: str, n: int) -> tuple:
+    """A real round on-chain: registered, admitted, closed, then seeded.
+
+    The dispute game reads the seed and the contributor set from the registry
+    and checks that a revealed step sits where that seed puts it, so the demo
+    cannot make up a seed of its own.
+    """
+    registry = deploy(w3, operator, load_artifact("ContributorRegistry"), operator)
+    send(registry.functions.openRound(ROUND_ID), operator)
+    stake = w3.to_wei(0.1, "ether")
+    for i in range(n):
+        who = w3.eth.accounts[3 + i]
+        digest = Web3.keccak(text=f"demo dataset {i}")
+        send(registry.functions.registerContributor(ROUND_ID, digest, f"demo-cid-{i}"), who, value=stake)
+        # The chain enforces the quality bar; the operator attests to the score.
+        send(
+            registry.functions.admitContributor(ROUND_ID, who, 900_000, Web3.keccak(text=f"demo admission {i}")),
+            operator,
+        )
+    send(registry.functions.closeRegistration(ROUND_ID), operator)
+    w3.provider.make_request("hardhat_mine", ["0x3"])
+    send(registry.functions.revealSeed(ROUND_ID), operator)
+    seed = registry.functions.seed(ROUND_ID).call()
+    return registry, Web3.to_hex(seed)
+
+
 def bisect(dispute_game, dispute_id: int, lo: int, hi: int, step_fn) -> int:
     """Always contests the left half -- deterministic for a repeatable demo,
     not a simulation of two independently-diverging oracle computations."""
@@ -102,16 +127,20 @@ def main() -> None:
     oracle = operator  # DisputeGame only lets the operator answer a dispute
     log(f"connected to {RPC_URL} | oracle={oracle[:10]}.. challenger={challenger[:10]}..")
 
-    # ---- 1. Real committed-seed TMC-Shapley, keeping what each step commits ----
+    # ---- 1. A real round, so the seed is the chain's and not the demo's ----
+    contributor_registry, seed_hex = open_round_and_reveal_seed(w3, operator, N_CONTRIBUTORS)
+    log(f"round {ROUND_ID} closed and seeded on-chain: {seed_hex[:12]}..")
+
+    # ---- 2. Real committed-seed TMC-Shapley, keeping what each step commits ----
     datasets, val_X, val_y = build_synthetic_contributors(N_CONTRIBUTORS)
     validation = commit_validation(val_X, val_y)
     utility = VerifiableUtility(datasets, validation, dict(n_estimators=4, max_depth=2, learning_rate=0.5))
-    shapley_values = tmc_shapley(SEED_HEX, N_CONTRIBUTORS, utility, k_rounds=K_ROUNDS, empty_value=0.5)
+    shapley_values = tmc_shapley(seed_hex, N_CONTRIBUTORS, utility, k_rounds=K_ROUNDS, empty_value=0.5)
     log(f"committed-seed TMC-Shapley (K={K_ROUNDS}): {[round(v, 4) for v in shapley_values]}")
 
     steps, records = [], []
     for k in range(K_ROUNDS):
-        perm = get_permutation(seed_to_int(SEED_HEX), k, N_CONTRIBUTORS)
+        perm = get_permutation(seed_hex, k, N_CONTRIBUTORS)
         for pos, idx in enumerate(perm):
             rec = utility.record(perm[: pos + 1])
             steps.append((k, pos, idx, rec.score, rec.model_root, len(rec.trees), rec.predictions_hash))
@@ -138,13 +167,16 @@ def main() -> None:
     eval_root = build_eval_trace_tree(tuple_hashes)
     log(f"eval trace: {len(steps)} steps, each committing its model and predictions")
 
-    # ---- 2. Deploy, commit the validation set, open a dispute ----
+    # ---- 3. Deploy, commit the validation set, open a dispute ----
     registry = deploy(w3, operator, load_artifact("ModelRegistry"), operator)
     send(registry.functions.commitValidationSet(ROUND_ID, validation.commitment), operator)
-    game = deploy(w3, operator, load_artifact("DisputeGame"), registry.address, operator)
+    game = deploy(
+        w3, operator, load_artifact("DisputeGame"), registry.address, contributor_registry.address, operator
+    )
 
     min_bond = w3.to_wei(MIN_BOND_ETH, "ether")
-    send(game.functions.initiateDispute(ROUND_ID, eval_root, len(steps), 0), challenger, value=min_bond)  # PROVIDER
+    # kind 0 = PROVIDER, subject unused outside a shares dispute
+    send(game.functions.initiateDispute(ROUND_ID, eval_root, len(steps), 0, 0), challenger, value=min_bond)
     send(game.functions.respondToDispute(1), oracle, value=min_bond)
     log("dispute #1 opened; oracle responded")
 
@@ -154,7 +186,7 @@ def main() -> None:
         assert resolved["winner"] == expected, "demo self-check failed: unexpected winner"
         log("self-check passed: dispute resolved to the expected party")
 
-    # ---- 3. Level 1: bisect the trace ----
+    # ---- 4. Level 1: bisect the trace ----
     step_index = bisect(
         game,
         1,
@@ -166,7 +198,7 @@ def main() -> None:
     )
     log(f"L1 converged on step {step_index}")
 
-    # ---- 4. Reveal: the chain recomputes the score ----
+    # ---- 5. Reveal: the chain recomputes the score ----
     receipt = send(
         game.functions.revealStep(
             1,
@@ -183,7 +215,7 @@ def main() -> None:
         finish(receipt, challenger)
         return
 
-    # ---- 5. Challenge one prediction, commit the running sums ----
+    # ---- 6. Challenge one prediction, commit the running sums ----
     send(game.functions.challengePoint(1, point, predictions, validation.input_hashes, validation.labels), challenger)
     sums = running_sums(disputed.trees, validation.points_fixed[point])
     if args.corrupt:
@@ -193,7 +225,7 @@ def main() -> None:
         oracle,
     )
 
-    # ---- 6. Level 2: bisect the trees. The lie sits in the last one ----
+    # ---- 7. Level 2: bisect the trees. The lie sits in the last one ----
     lo, hi = 0, len(sums)
     while hi - lo > 1:
         mid = (lo + hi) // 2
@@ -202,7 +234,7 @@ def main() -> None:
         lo, hi = (lo, mid) if left else (mid, hi)
     log(f"L2 converged on tree index {lo}")
 
-    # ---- 7. Terminal step: replay exactly one tree on-chain ----
+    # ---- 8. Terminal step: replay exactly one tree on-chain ----
     receipt = send(
         game.functions.submitTreeProof(
             1,

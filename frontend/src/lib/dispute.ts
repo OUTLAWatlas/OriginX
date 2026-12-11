@@ -1,8 +1,8 @@
 import type { Contract } from "ethers";
-import { AbiCoder, concat, keccak256, parseEther } from "ethers";
+import { AbiCoder, concat, keccak256, parseEther, ZeroHash } from "ethers";
 
-import { getPointSums, getTraceProof, getTreeParams } from "./api";
-import type { PointSums } from "./api";
+import { getContributorMarginals, getPointSums, getTraceProof, getTreeParams } from "./api";
+import type { ContributorMarginals, PointSums } from "./api";
 
 export const MIN_BOND = parseEther("0.01");
 
@@ -22,6 +22,8 @@ export type GameState = (typeof GAME_STATES)[number];
 
 export const PROVIDER_DISPUTE = 0;
 export const BUYER_DISPUTE = 1;
+/** A dispute over one contributor's total, which the payout split comes from. */
+export const SHARES_DISPUTE = 2;
 
 export interface DisputeState {
   id: number;
@@ -33,6 +35,8 @@ export interface DisputeState {
   l2Lo: number;
   l2Hi: number;
   isolatedTreeIdx: number;
+  /** For a shares dispute, the contributor index under dispute. */
+  subject: number;
   roundId: number;
   state: GameState;
   kind: number;
@@ -53,6 +57,7 @@ export async function fetchDispute(game: Contract, id: number): Promise<DisputeS
     l2Lo: Number(d.l2Lo),
     l2Hi: Number(d.l2Hi),
     isolatedTreeIdx: Number(d.isolatedTreeIdx),
+    subject: Number(d.subject),
     roundId: Number(d.roundId),
     state: GAME_STATES[Number(d.state)],
     kind: Number(d.kind),
@@ -71,8 +76,12 @@ export async function initiateDispute(
   evalTraceRoot: string,
   totalSteps: number,
   kind: number,
+  /** The contributor index under dispute; only read for a shares dispute. */
+  subject = 0,
 ): Promise<number> {
-  await (await game.initiateDispute(roundId, evalTraceRoot, totalSteps, kind, { value: MIN_BOND })).wait();
+  await (
+    await game.initiateDispute(roundId, evalTraceRoot, totalSteps, kind, subject, { value: MIN_BOND })
+  ).wait();
   return latestDisputeId(game);
 }
 
@@ -95,6 +104,74 @@ export async function bisectTrace(
   const mid = Math.floor((d.l1Lo + d.l1Hi) / 2);
   const proof = await getTraceProof(roundId, mid);
   await (await game.bisectL1(d.id, mid, proof.tuple_hash, proof.merkle_proof, challengerDisputesLeft)).wait();
+}
+
+/**
+ * The oracle commits a contributor's running marginal totals, permutation by
+ * permutation. A shares dispute skips Level 1 entirely: the claim spans every
+ * permutation, so it is the permutations that get bisected.
+ *
+ * `honest = false` inflates an early one, to show the chain catching it. The
+ * last must stay equal to the total the chain derived the split from, or the
+ * contract rejects the commitment outright.
+ */
+export async function commitMarginals(
+  game: Contract,
+  roundId: number,
+  d: DisputeState,
+  contributor: number,
+  honest: boolean,
+): Promise<ContributorMarginals> {
+  const real = await getContributorMarginals(roundId, contributor);
+  const cumulative = [...real.cumulative];
+  if (!honest && cumulative.length > 1) cumulative[0] += 250_000;
+  const root = sumLayers(cumulative).at(-1)![0];
+  await (await game.commitL2(d.id, root, sumProof(cumulative, cumulative.length - 1))).wait();
+  return { ...real, cumulative };
+}
+
+/** A step the contract will not read, for a marginal taken from an empty coalition. */
+const NO_STEP = {
+  permutation: 0,
+  position: 0,
+  contributor: 0,
+  score: 0,
+  modelRoot: ZeroHash,
+  nTrees: 0,
+  predictionsHash: ZeroHash,
+};
+
+/**
+ * Terminal move of a shares dispute: the marginal in the one isolated
+ * permutation, against the two trace steps it is the difference of.
+ */
+export async function proveMarginal(
+  game: Contract,
+  roundId: number,
+  d: DisputeState,
+  committed: ContributorMarginals,
+): Promise<void> {
+  const k = d.isolatedTreeIdx; // the isolated permutation
+  const sums = committed.cumulative;
+  const at = await getTraceProof(roundId, committed.step_indices[k]);
+  // At position zero the coalition before them is empty, and the contract uses
+  // its own constant for that score rather than reading a step.
+  const before =
+    committed.positions[k] > 0 ? await getTraceProof(roundId, committed.step_indices[k] - 1) : null;
+
+  await (
+    await game.proveMarginal(
+      d.id,
+      at.step,
+      at.merkle_proof,
+      before?.step ?? NO_STEP,
+      before?.merkle_proof ?? [],
+      k === 0 ? 0 : sums[k - 1],
+      k === 0 ? [] : sumProof(sums, k - 1),
+      sums[k],
+      sumProof(sums, k),
+    )
+  ).wait();
 }
 
 /** The oracle opens the isolated step; the chain recomputes its score. */
@@ -157,14 +234,14 @@ export async function commitSums(
   return { ...real, partial_sums: sums };
 }
 
+/** Halves the contested interval: the model's trees, or a shares dispute's permutations. */
 export async function bisectTrees(
   game: Contract,
-  committed: PointSums,
+  sums: number[],
   d: DisputeState,
   challengerDisputesLeft: boolean,
 ): Promise<void> {
   const mid = Math.floor((d.l2Lo + d.l2Hi) / 2);
-  const sums = committed.partial_sums;
   await (
     await game.bisectL2(d.id, mid, sums[mid - 1], sumProof(sums, mid - 1), challengerDisputesLeft)
   ).wait();

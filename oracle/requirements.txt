@@ -8,3 +8,5 @@ fastapi>=0.110
 uvicorn>=0.29
 httpx>=0.27
 shap>=0.45
+# AES-GCM for dataset pinning; web3 already pulls it in for keccak.
+pycryptodome>=3.20

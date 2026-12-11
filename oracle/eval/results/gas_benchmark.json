@@ -2,137 +2,135 @@
   "target_gas": 96000,
   "cases": [
     {
-      "trace_steps": 8,
+      "trace_steps": 9,
       "n_trees": 2,
       "n_points": 100,
       "l1_rounds": 3,
       "l2_rounds": 1,
       "gas": {
-        "initiate": 231305,
-        "respond": 96309,
+        "initiate": 242345,
+        "respond": 98590,
         "bisect_l1_each": [
-          49226,
-          49226,
-          51972
+          50183,
+          50183,
+          52929
         ],
-        "bisect_l1_total": 150424,
-        "reveal_step": 883892,
-        "challenge_point": 237530,
-        "commit_l2": 86945,
+        "bisect_l1_total": 153295,
+        "reveal_step": 1216541,
+        "challenge_point": 282020,
+        "commit_l2": 87058,
         "bisect_l2_each": [
-          89366
+          89781
         ],
-        "bisect_l2_total": 89366,
-        "submit_tree_proof": 92092,
-        "total_round_trip": 1867863
+        "bisect_l2_total": 89781,
+        "submit_tree_proof": 92984,
+        "total_round_trip": 2262614
       }
     },
     {
-      "trace_steps": 64,
+      "trace_steps": 63,
       "n_trees": 8,
       "n_points": 100,
-      "l1_rounds": 6,
+      "l1_rounds": 5,
       "l2_rounds": 3,
       "gas": {
-        "initiate": 231305,
-        "respond": 96309,
+        "initiate": 242345,
+        "respond": 98590,
         "bisect_l1_each": [
-          52062,
-          52062,
-          52050,
-          52062,
-          52062,
-          54808
+          52134,
+          52107,
+          52080,
+          52077,
+          54784
         ],
-        "bisect_l1_total": 315106,
-        "reveal_step": 869942,
-        "challenge_point": 195530,
-        "commit_l2": 88866,
+        "bisect_l1_total": 263182,
+        "reveal_step": 1218394,
+        "challenge_point": 282020,
+        "commit_l2": 88991,
         "bisect_l2_each": [
-          66443,
-          49343,
-          74211
+          66834,
+          49734,
+          74602
         ],
-        "bisect_l2_total": 189997,
-        "submit_tree_proof": 97727,
-        "total_round_trip": 2084782
+        "bisect_l2_total": 191170,
+        "submit_tree_proof": 98576,
+        "total_round_trip": 2483268
       }
     },
     {
-      "trace_steps": 512,
+      "trace_steps": 513,
       "n_trees": 32,
       "n_points": 100,
       "l1_rounds": 9,
       "l2_rounds": 5,
       "gas": {
-        "initiate": 231305,
-        "respond": 96309,
+        "initiate": 242357,
+        "respond": 98590,
         "bisect_l1_each": [
-          54886,
-          54898,
-          54886,
-          54898,
-          54874,
-          54874,
-          54886,
-          54886,
-          57608
+          55844,
+          55844,
+          55844,
+          55844,
+          55820,
+          55844,
+          55844,
+          55832,
+          58590
         ],
-        "bisect_l1_total": 496696,
-        "reveal_step": 872782,
-        "challenge_point": 195530,
-        "commit_l2": 90786,
+        "bisect_l1_total": 505306,
+        "reveal_step": 1187432,
+        "challenge_point": 195020,
+        "commit_l2": 90912,
         "bisect_l2_each": [
-          68364,
-          51276,
-          51264,
-          51276,
-          76131
+          68419,
+          51319,
+          51319,
+          51319,
+          76175
         ],
-        "bisect_l2_total": 298311,
-        "submit_tree_proof": 103289,
-        "total_round_trip": 2385008
+        "bisect_l2_total": 298551,
+        "submit_tree_proof": 103404,
+        "total_round_trip": 2721572
       }
     },
     {
-      "trace_steps": 4096,
+      "trace_steps": 4095,
       "n_trees": 128,
       "n_points": 100,
-      "l1_rounds": 12,
+      "l1_rounds": 11,
       "l2_rounds": 7,
       "gas": {
-        "initiate": 231293,
-        "respond": 96309,
+        "initiate": 242357,
+        "respond": 98590,
         "bisect_l1_each": [
-          57711,
-          57711,
-          57723,
-          57711,
-          57735,
-          57711,
-          57711,
-          57711,
-          57723,
-          57723,
-          57699,
-          60445
+          57885,
+          57882,
+          57867,
+          57840,
+          57837,
+          57822,
+          57807,
+          57792,
+          57777,
+          57762,
+          60493
         ],
-        "bisect_l1_total": 695314,
-        "reveal_step": 875609,
-        "challenge_point": 195530,
-        "commit_l2": 92683,
+        "bisect_l1_total": 638764,
+        "reveal_step": 1189321,
+        "challenge_point": 195020,
+        "commit_l2": 92796,
         "bisect_l2_each": [
-          70284,
-          53184,
-          53172,
-          53184,
-          53184,
-          53172,
-          78028
+          70339,
+          53227,
+          53227,
+          53227,
+          53227,
+          53227,
+          78083
         ],
-        "bisect_l2_total": 414208,
-        "submit_tree_proof": 108844,
-        "total_round_trip": 2709790
+        "bisect_l2_total": 414557,
+        "submit_tree_proof": 109054,
+        "total_round_trip": 2980459
       }
     },
     {
@@ -142,65 +140,119 @@
       "l1_rounds": 15,
       "l2_rounds": 8,
       "gas": {
-        "initiate": 231305,
-        "respond": 96309,
+        "initiate": 242345,
+        "respond": 98590,
         "bisect_l1_each": [
-          61497,
+          61509,
+          61545,
+          61545,
+          61533,
+          61557,
+          61533,
           61521,
-          61497,
-          61485,
-          61473,
-          61497,
-          61509,
-          61509,
-          61497,
-          61509,
-          61509,
-          61497,
-          61482,
-          61494,
-          64240
+          61521,
+          61533,
+          61545,
+          61545,
+          61533,
+          61506,
+          61518,
+          64252
         ],
-        "bisect_l1_total": 925216,
-        "reveal_step": 879412,
-        "challenge_point": 195530,
-        "commit_l2": 93560,
+        "bisect_l1_total": 925696,
+        "reveal_step": 1193113,
+        "challenge_point": 195020,
+        "commit_l2": 93709,
         "bisect_l2_each": [
-          71185,
-          54118,
-          54070,
-          54100,
-          54058,
-          54073,
-          54088,
-          78905
+          71228,
+          54173,
+          54113,
+          54143,
+          54113,
+          54128,
+          54131,
+          78960
         ],
-        "bisect_l2_total": 474597,
-        "submit_tree_proof": 111499,
-        "total_round_trip": 3007428
+        "bisect_l2_total": 474989,
+        "submit_tree_proof": 111646,
+        "total_round_trip": 3335108
       }
     }
   ],
   "reveal_by_points": [
     {
       "n_points": 16,
-      "reveal": 165731,
-      "challenge": 107120
+      "reveal": 188648,
+      "challenge": 109945
     },
     {
       "n_points": 64,
-      "reveal": 470970,
-      "challenge": 160480
+      "reveal": 618593,
+      "challenge": 188950
     },
     {
       "n_points": 128,
-      "reveal": 1313736,
-      "challenge": 296940
+      "reveal": 1844489,
+      "challenge": 353910
     },
     {
       "n_points": 256,
-      "reveal": 4492969,
-      "challenge": 569800
+      "reveal": 6533466,
+      "challenge": 683830
+    }
+  ],
+  "shares_disputes": [
+    {
+      "permutations": 4,
+      "trace_steps": 12,
+      "l2_rounds": 2,
+      "gas": {
+        "initiate": 242723,
+        "respond": 111190,
+        "commit_l2": 97939,
+        "bisect_l2_total": 138832,
+        "prove_marginal": 125324,
+        "total_round_trip": 716008
+      }
+    },
+    {
+      "permutations": 32,
+      "trace_steps": 96,
+      "l2_rounds": 5,
+      "gas": {
+        "initiate": 242723,
+        "respond": 111190,
+        "commit_l2": 100808,
+        "bisect_l2_total": 298515,
+        "prove_marginal": 137016,
+        "total_round_trip": 890252
+      }
+    },
+    {
+      "permutations": 256,
+      "trace_steps": 768,
+      "l2_rounds": 8,
+      "gas": {
+        "initiate": 242723,
+        "respond": 111190,
+        "commit_l2": 103689,
+        "bisect_l2_total": 475580,
+        "prove_marginal": 131858,
+        "total_round_trip": 1065040
+      }
+    },
+    {
+      "permutations": 2048,
+      "trace_steps": 6144,
+      "l2_rounds": 11,
+      "gas": {
+        "initiate": 242723,
+        "respond": 111190,
+        "commit_l2": 106559,
+        "bisect_l2_total": 669833,
+        "prove_marginal": 159924,
+        "total_round_trip": 1290229
+      }
     }
   ]
 }

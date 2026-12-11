@@ -42,6 +42,7 @@ class Round:
     tuples: Optional[List[dict]] = None
     eval_trace_root: Optional[bytes] = None
     validation: Optional[Any] = None  # shapley.verifiable.ValidationSet
+    marginal_totals: Optional[List[int]] = None  # per contributor, x1e6
     step_records: Optional[List[Any]] = None  # CoalitionRecord per trace step
     fitted_model: Optional[Any] = None  # the full XGBClassifier, for SHAP reports
     validation_X: Optional[Any] = None
@@ -71,6 +72,10 @@ class ContributorRecord:
     quality_score: float
     dataset: Any  # (X, y) arrays, exactly as screened
     earned_in_round: int
+    # What the on-chain quality gate needs to admit them: the standalone AUC
+    # x1e6 and the one-step trace the score came from.
+    admission_score: Optional[int] = None
+    admission_trace_root: Optional[bytes] = None
 
 
 # Cross-round contributor quality ledger (PROTOCOL.md s6): the whole point of
@@ -92,9 +97,21 @@ def get_round(round_id: int) -> Round:
     return _rounds[round_id]
 
 
-def lock_contributor_score(address: str, quality_score: float, dataset: Any, round_id: int) -> None:
+def lock_contributor_score(
+    address: str,
+    quality_score: float,
+    dataset: Any,
+    round_id: int,
+    admission_score: Optional[int] = None,
+    admission_trace_root: Optional[bytes] = None,
+) -> None:
     _contributor_ledger[address] = ContributorRecord(
-        address=address, quality_score=quality_score, dataset=dataset, earned_in_round=round_id
+        address=address,
+        quality_score=quality_score,
+        dataset=dataset,
+        earned_in_round=round_id,
+        admission_score=admission_score,
+        admission_trace_root=admission_trace_root,
     )
 
 

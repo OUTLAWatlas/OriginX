@@ -1,0 +1,4 @@
+# Cloudflare Pages serves static files only, so a client-side route like
+# /app/dispute has no file behind it and would 404 on reload or a shared link.
+# Hand every unmatched path to the SPA and let the router resolve it.
+/*    /index.html   200

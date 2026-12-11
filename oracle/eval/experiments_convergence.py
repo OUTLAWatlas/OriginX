@@ -22,7 +22,7 @@ import numpy as np
 from eval.datasets import load
 from eval.experiments import MODEL_PARAMS, _utility_for
 from shapley.exact_shapley import exact_shapley
-from shapley.shares import compute_share_bps
+from shapley.shares import SCORE_SCALE, compute_share_bps
 from shapley.tmc_shapley import tmc_shapley
 
 
@@ -40,7 +40,9 @@ def _max_bps_gap(approx, exact):
     needs, because near-tied contributors are paid near-identically whichever
     order they land in.
     """
-    return int(np.abs(np.array(compute_share_bps(list(approx))) - np.array(compute_share_bps(list(exact)))).max())
+    # compute_share_bps apportions from integer totals, as the chain does.
+    scale = lambda vs: [round(v * SCORE_SCALE) for v in vs]
+    return int(np.abs(np.array(compute_share_bps(scale(approx))) - np.array(compute_share_bps(scale(exact)))).max())
 
 
 def convergence(
