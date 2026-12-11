@@ -33,13 +33,12 @@ def standalone_quality_score(dataset: Tuple, validation_X, validation_y, model_p
 def admission_bar(prior_locked_score: Optional[float]) -> float:
     """The quality_score a contribution must reach to be admitted.
 
-    A first-time contributor (no prior locked score) just needs the absolute
-    auto-carry bar. A re-attempt -- someone whose last locked score fell below
-    that bar -- must *also* improve by at least 25% of the scale over their
-    own last attempt. Whichever floor is stricter wins: someone at 5.0 needs
-    8.0, not 7.5, since 7.5 doesn't clear the absolute bar either.
+    A first-time contributor or someone with an existing qualifying score just
+    needs the absolute auto-carry bar. A re-attempt after a below-bar score must
+    also improve by at least 25% of the scale over that attempt. Whichever
+    floor is stricter wins: someone at 5.0 needs 8.0, not 7.5.
     """
-    if prior_locked_score is None:
+    if prior_locked_score is None or prior_locked_score >= AUTO_CARRY_BAR:
         return AUTO_CARRY_BAR
     return max(prior_locked_score + RELATIVE_GAIN, AUTO_CARRY_BAR)
 

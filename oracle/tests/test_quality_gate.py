@@ -60,6 +60,11 @@ def test_first_time_contributor_only_needs_the_absolute_bar():
     assert not clears_admission_bar(quality_score=7.9, prior_locked_score=None)
 
 
+def test_existing_qualifying_contributor_keeps_the_absolute_bar():
+    assert admission_bar(prior_locked_score=9.802) == AUTO_CARRY_BAR
+    assert clears_admission_bar(quality_score=9.802, prior_locked_score=9.802)
+
+
 def test_reattempt_needs_the_stricter_of_both_floors():
     # 5.0 + 2.5 = 7.5, but that's still under the 8.0 absolute bar -- 8.0 wins.
     assert admission_bar(prior_locked_score=5.0) == AUTO_CARRY_BAR
