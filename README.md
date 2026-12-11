@@ -1,4 +1,4 @@
-# OriginX
+# OriginX.
 
 A data marketplace where every contributor's payout is a Shapley value that the
 chain can check. The usual version of this is an oracle that announces numbers
