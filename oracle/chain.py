@@ -68,6 +68,10 @@ def dispute_game(w3: Optional[Web3] = None):
     return _contract("DisputeGame", w3)
 
 
+def round_exists(round_id: int) -> bool:
+    return _contract("ContributorRegistry").functions.roundExists(round_id).call()
+
+
 def round_seed(round_id: int) -> Optional[str]:
     """The seed revealed on-chain for this round, or None if not revealed yet."""
     seed = _contract("ContributorRegistry").functions.seed(round_id).call()

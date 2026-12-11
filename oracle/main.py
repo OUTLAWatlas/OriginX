@@ -1,10 +1,4 @@
-"""M5: FastAPI oracle wrapping the M2/M3/M7 core (TMC-Shapley, Merkle trees,
-LOO pre-filter, SHAP reports) behind the subset of Section 18's API that a
-DisputeInterface and a contributor portal actually need.
-
-Not included yet: IPFS-backed dataset intake (M8 adds ipfs_cid to
-/contributors/screen), auth. Contributor data is accepted inline for now.
-"""
+"""FastAPI oracle for authenticated screening, valuation, disputes, and uploads."""
 
 from __future__ import annotations
 
@@ -36,6 +30,7 @@ from shapley.verifiable import EMPTY_SCORE, SCORE_SCALE, VerifiableUtility, comm
 import auth
 import chain
 import store
+from demo_round import synthetic_demo_round
 from store import (
     Round,
     contributors_at_or_above,
@@ -114,6 +109,11 @@ class CommitModelRequest(BaseModel):
     operator_signature: Optional[str] = None
     trees: List[dict]  # XGBoost get_dump(dump_format="json") entries, already parsed
     max_depth: int = 6
+
+
+class SeedDemoRoundRequest(BaseModel):
+    round_id: int
+    operator_signature: Optional[str] = None
 
 
 class CommitModelResponse(BaseModel):
@@ -255,6 +255,44 @@ class ClaimProofResponse(BaseModel):
 
 
 # ---- endpoints ---------------------------------------------------------
+
+
+@app.post("/oracle/demo/seed-round")
+def seed_demo_round(req: SeedDemoRoundRequest) -> dict:
+    if not auth.AUTH_ENABLED:
+        raise HTTPException(503, "Synthetic round setup requires ORACLE_AUTH=1")
+    if req.round_id < 1:
+        raise HTTPException(422, "round_id must be at least 1")
+    auth.require_operator("seed-demo-round", req.round_id, req.operator_signature)
+    if store.has_round(req.round_id):
+        raise HTTPException(409, f"Oracle round {req.round_id} already exists")
+    try:
+        if chain.round_exists(req.round_id):
+            raise HTTPException(409, f"on-chain round {req.round_id} already exists")
+    except chain.ChainUnavailable as e:
+        raise HTTPException(503, f"cannot check the configured deployment ({e})")
+
+    trees, validation_X, validation_y = synthetic_demo_round()
+    model_root, tree_hashes = build_model_tree(trees)
+    try:
+        validation = commit_validation(validation_X, validation_y)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+    try:
+        round_data = create_round(trees, tree_hashes, model_root, max_depth=6, round_id=req.round_id)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    round_data.validation = validation
+    round_data.validation_X = validation_X
+    round_data.validation_y = validation_y
+    return {
+        "round_id": round_data.round_id,
+        "model_root": _hex(model_root),
+        "n_trees": len(trees),
+        "validation_hash": _hex(validation.commitment),
+        "validation_points": len(validation_y),
+    }
 
 
 @app.post("/oracle/commit-model", response_model=CommitModelResponse)
@@ -685,7 +723,7 @@ def upload_dataset(req: ContributorData) -> UploadDatasetResponse:
     pinned bytes are encrypted, because a CID is a read capability for anyone and
     the CIDs go on-chain."""
     if not ipfs_client.is_reachable():
-        raise HTTPException(503, f"no local IPFS daemon reachable at {ipfs_client.api_url}")
+        raise HTTPException(503, f"IPFS provider {ipfs_client.provider!r} is unavailable or not configured")
     raw = canonical_dataset_bytes(req.X, req.y)
     digest = dataset_hash(raw)
     try:

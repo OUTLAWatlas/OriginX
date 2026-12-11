@@ -80,9 +80,7 @@ It cannot check:
   the operator attests to. The model and predictions behind it are committed, so
   the claim is on the record and checkable off-chain, by anyone holding the data.
 
-## Deploying it for nothing
-
-Free end to end, if each piece goes where its free tier is permanent.
+## Deploying a testnet demo
 
 **Contracts → Base Sepolia.** Deploying the system is 8,040,449 gas. On L1
 Sepolia that is a sizeable slice of a day's faucet drip, and every dispute
@@ -113,35 +111,65 @@ and `VITE_ORACLE_URL` as build-time environment variables in the Worker
 settings. The portal is static and entirely client-rendered — there is no
 server function, so this stays inside the free plan.
 
-**Oracle → your own machine.** It is 193 MB resident at import (265 MB once
-`shap` loads), which fits a 512 MB free tier such as Render's, but free tiers
-sleep. The chain is the source of truth for everything already committed to
-it, so the marketplace, the split, purchases and earnings all render with the
-oracle switched off; it is needed only for screening a dataset and for playing
-a dispute. Run it locally while demoing and point `VITE_ORACLE_URL` at it.
+**Oracle → Render.** Keep the repository root as the service root so the
+Oracle can read the deployment JSON and compiled contract artifacts. Use this
+build command:
 
-Set `ORACLE_ALLOWED_ORIGINS` to the portal's origin when you do, or the
-browser blocks every call:
-
-```bash
-ORACLE_ALLOWED_ORIGINS=https://<your-project>.pages.dev uvicorn main:app
+```text
+python -m pip install -r oracle/requirements.txt && cd contracts && npm ci && npx hardhat compile
 ```
+
+Attach a persistent disk mounted at `/var/data`, then set these service
+variables:
+
+| Variable | Value |
+|---|---|
+| `ORACLE_DEPLOYMENT` | `baseSepolia` |
+| `ORACLE_RPC_URL` | `https://sepolia.base.org` |
+| `ORACLE_ALLOWED_ORIGINS` | `https://<your-domain>` |
+| `ORACLE_AUTH` | `1` |
+| `ORACLE_STATE` | `/var/data/rounds.pkl` |
+| `ORACLE_IPFS_PROVIDER` | `pinata` |
+| `ORACLE_IPFS_API_TOKEN` | Pinata JWT, marked secret |
+| `ORACLE_DATASET_KEY` | Random secret, marked secret |
+
+Without a persistent disk, Oracle rounds disappear when the service restarts.
+
+Dataset uploads are encrypted before pinning. For a hosted demo, configure
+the Pinata JWT in Render's secret `ORACLE_IPFS_API_TOKEN`. Generate a unique
+`ORACLE_DATASET_KEY` for this Oracle instance. Never put either secret in
+Cloudflare build variables. The default local Kubo provider is for development
+and cannot be reached from Render.
+
+**Hosted synthetic demo.** Keep the Cloudflare build variables to
+`VITE_RPC_URL=https://sepolia.base.org` and
+`VITE_ORACLE_URL=https://<your-render-service>`. Do not set
+`VITE_OPERATOR_KEY`: the Operator tab uses the connected MetaMask signer.
+After Render and Cloudflare deploy the latest commit, connect the deployed
+operator wallet on Base Sepolia, open `/app` → **Operator**, choose
+**Prepare demo round**, and approve the signature request. This seeds only a
+small synthetic model and validation set in the Oracle; it does not send a
+transaction. Then follow the Operator steps, download the synthetic sample CSV
+from **Register**, and register it with test ETH. Dataset upload requires the
+Render IPFS settings above.
+
+On Base Sepolia, blocks are mined normally and the published-result challenge
+window cannot be skipped. The final lock step becomes available after that
+window expires; local-chain shortcuts are intentionally not offered in the
+hosted portal.
 
 ### Keys
 
-A deployed build signs with a key only if it was given one at build time, in
-`VITE_OPERATOR_KEY`, `VITE_ORACLE_KEY` or `VITE_CHALLENGER_KEY`; otherwise the
-operator console and the dispute page say they hold none. This matters:
-Hardhat's test accounts are published in its own documentation, so a bundle
-carrying them hands the operator role to anyone who opens devtools, and
-sweeper bots empty those addresses within seconds of their being funded on a
-public network. Never deploy with a Hardhat key, and treat any key you do put
-in a browser bundle as public.
+The portal asks MetaMask to sign operator and contributor actions. Never put a
+private key in `VITE_*` variables: those values become public in the deployed
+JavaScript bundle. Keep `ORACLE_DATASET_KEY` and `ORACLE_IPFS_API_TOKEN` only
+in the Oracle service's secret environment, and use only non-sensitive
+synthetic data for the demo.
 
 ## Not done
 
-- Nothing is deployed publicly yet. The addresses in
-  `frontend/src/contracts/addresses.json` are from a local chain.
+- Production data hosting, durable Oracle storage, and a production-grade key
+  management policy are not configured by the synthetic testnet demo.
 - The seed comes from a block hash, which a miner can grind by stalling. Anyone
   can re-arm it (`rearmSeed`), which makes grinding cost a block each time, but
   a VRF would be better and is not wired up.

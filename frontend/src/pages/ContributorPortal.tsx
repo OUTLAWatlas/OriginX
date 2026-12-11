@@ -17,6 +17,7 @@ interface ContributorPortalProps {
 export function ContributorPortal({ roundId, address, contributorRegistry, onOpenTag }: ContributorPortalProps) {
   const [loading, setLoading] = useState(true);
   const [roundMissing, setRoundMissing] = useState(false);
+  const [registrationMessage, setRegistrationMessage] = useState<string | null>(null);
   const [registered, setRegistered] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -28,6 +29,7 @@ export function ContributorPortal({ roundId, address, contributorRegistry, onOpe
     setLoading(true);
     setError(null);
     setRoundMissing(false);
+    setRegistrationMessage(null);
 
     // Same gate as TagDetail: ContributorRegistry has no round concept of
     // its own, so a round the oracle has never heard of must not show a
@@ -44,10 +46,19 @@ export function ContributorPortal({ roundId, address, contributorRegistry, onOpe
           setLoading(false);
           return;
         }
-        return fetchContributorInfo(contributorRegistry, roundId, address).then((info) => {
+        return Promise.all([
+          contributorRegistry.roundExists(roundId) as Promise<boolean>,
+          contributorRegistry.registrationOpen(roundId) as Promise<boolean>,
+          fetchContributorInfo(contributorRegistry, roundId, address),
+        ]).then(([exists, open, info]) => {
           if (!cancelled) {
             setRegistered(info.isRegistered);
             setStake(info);
+            if (!exists) {
+              setRegistrationMessage("This Oracle round has not been opened on-chain yet. Open it from the Operator tab first.");
+            } else if (!info.isRegistered && !open) {
+              setRegistrationMessage("Registration is closed for this round.");
+            }
             setLoading(false);
           }
         });
@@ -141,6 +152,8 @@ export function ContributorPortal({ roundId, address, contributorRegistry, onOpe
             </div>
           </div>
         </div>
+      ) : registrationMessage ? (
+        <p className="border border-rule bg-ground-raised px-4 py-6 text-sm text-ink-soft">{registrationMessage}</p>
       ) : (
         <RegisterDatasetForm
           roundId={roundId}

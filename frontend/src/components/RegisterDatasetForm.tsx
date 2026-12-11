@@ -16,7 +16,7 @@ type Stage =
   | { name: "approved"; dataset: Dataset; fileName: string; marginalAuc: number }
   | { name: "confirming"; dataset: Dataset; fileName: string }
   | { name: "uploading"; dataset: Dataset; fileName: string }
-  | { name: "ipfsFailed"; dataset: Dataset; fileName: string }
+  | { name: "ipfsFailed"; dataset: Dataset; fileName: string; message: string }
   | { name: "registering" }
   | { name: "registered"; ipfsCid: string }
   | { name: "error"; message: string };
@@ -26,6 +26,21 @@ interface RegisterDatasetFormProps {
   address: string;
   contributorRegistry: Contract;
   onRegistered: () => void;
+}
+
+function downloadSyntheticSample() {
+  const rows = ["feature_a,feature_b,label"];
+  for (let i = 0; i < 96; i++) {
+    const featureA = ((i * 37) % 97) / 24 - 2;
+    const featureB = ((i * 53) % 89) / 22 - 2;
+    rows.push(`${featureA.toFixed(3)},${featureB.toFixed(3)},${Number(featureA + featureB > 0)}`);
+  }
+  const url = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "originx-synthetic-demo.csv";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function RegisterDatasetForm({ roundId, address, contributorRegistry, onRegistered }: RegisterDatasetFormProps) {
@@ -93,11 +108,16 @@ export function RegisterDatasetForm({ roundId, address, contributorRegistry, onR
       const uploaded = await uploadDataset(dataset);
       ipfsCid = uploaded.ipfs_cid;
       datasetHash = uploaded.dataset_hash;
-    } catch {
+    } catch (err) {
       // A failed pin must block registration, not substitute a placeholder
       // CID -- an on-chain commitment to a dataset nobody can retrieve is
       // worse than no registration at all.
-      setStage({ name: "ipfsFailed", dataset, fileName });
+      setStage({
+        name: "ipfsFailed",
+        dataset,
+        fileName,
+        message: err instanceof Error ? err.message : "The IPFS service could not pin this dataset.",
+      });
       return;
     }
 
@@ -122,6 +142,13 @@ export function RegisterDatasetForm({ roundId, address, contributorRegistry, onR
         validation set first; if registered, it's published at a public IPFS address and referenced on-chain, so
         only submit non-sensitive data.
       </p>
+      <button
+        type="button"
+        onClick={downloadSyntheticSample}
+        className="mt-2 text-xs font-medium text-ink underline underline-offset-2"
+      >
+        Download synthetic demo CSV
+      </button>
 
       <div className="mt-5 flex flex-col gap-4">
         <input
@@ -227,6 +254,7 @@ export function RegisterDatasetForm({ roundId, address, contributorRegistry, onR
               Registering without a retrievable copy would record a hash nobody can check against. Nothing was
               staked or written on-chain.
             </p>
+            <p className="mt-1 text-xs text-tag-ink">{stage.message}</p>
             <div className="mt-3 flex items-center gap-3">
               <button
                 onClick={registerOnChain}

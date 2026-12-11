@@ -92,7 +92,12 @@ export default function PortalApp() {
             <p className="text-sm text-ink-soft">Connect a wallet to open or review your custody chain.</p>
           </div>
         ) : view === "operator" ? (
-          <OperatorConsole roundId={roundId} />
+          <OperatorConsole
+            roundId={roundId}
+            signer={wallet.signer}
+            address={wallet.address}
+            onRoundIdChange={setRoundId}
+          />
         ) : view === "dispute" ? (
           <DisputeGamePage roundId={roundId} />
         ) : view === "market" ? (

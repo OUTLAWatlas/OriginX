@@ -6,17 +6,14 @@
  * bots empty them within seconds of their being funded — and a production
  * bundle shipping them hands anyone who opens devtools the operator role.
  *
- * So: the Hardhat defaults apply in a dev build only. A production build gets
- * a key only if it was given one at build time, and the pages that need one
- * say so plainly instead of falling back to something drainable.
+ * So: the Hardhat defaults apply in a dev build only. Pages that need an
+ * off-chain signer say so instead of falling back to something drainable.
  */
 
 const DEV_RPC_URL = "http://127.0.0.1:8545";
 
 // Hardhat's well-known local test accounts. Public by design, never real funds.
 const DEV_KEYS = {
-  // Account #0, which deploy.js records as the operator.
-  operator: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
   oracle: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
   // Account #1, the challenger: a dispute needs a second adversary.
   challenger: "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
@@ -43,4 +40,4 @@ export function demoKey(role: DemoRole): string | null {
 
 /** Whether these keys are Hardhat's published ones rather than this build's own. */
 export const USING_PUBLISHED_TEST_KEYS =
-  import.meta.env.DEV && !import.meta.env.VITE_OPERATOR_KEY;
+  import.meta.env.DEV && !import.meta.env.VITE_ORACLE_KEY && !import.meta.env.VITE_CHALLENGER_KEY;

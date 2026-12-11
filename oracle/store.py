@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import pickle
 import tempfile
+from threading import Lock
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -58,6 +59,7 @@ class Round:
 
 _rounds: Dict[int, Round] = {}
 _next_id = 1
+_round_lock = Lock()
 
 @dataclass
 class ContributorRecord:
@@ -85,16 +87,40 @@ class ContributorRecord:
 _contributor_ledger: Dict[str, ContributorRecord] = {}
 
 
-def create_round(tree_dumps: List[dict], tree_hashes: List[bytes], model_root: bytes, max_depth: int) -> Round:
+def create_round(
+    tree_dumps: List[dict],
+    tree_hashes: List[bytes],
+    model_root: bytes,
+    max_depth: int,
+    round_id: Optional[int] = None,
+) -> Round:
     global _next_id
-    r = Round(round_id=_next_id, tree_dumps=tree_dumps, tree_hashes=tree_hashes, model_root=model_root, max_depth=max_depth)
-    _rounds[_next_id] = r
-    _next_id += 1
-    return r
+    with _round_lock:
+        assigned_id = _next_id if round_id is None else round_id
+        if assigned_id in _rounds:
+            raise ValueError(f"round {assigned_id} already exists")
+        r = Round(
+            round_id=assigned_id,
+            tree_dumps=tree_dumps,
+            tree_hashes=tree_hashes,
+            model_root=model_root,
+            max_depth=max_depth,
+        )
+        _rounds[assigned_id] = r
+        _next_id = max(_next_id, assigned_id + 1)
+        return r
 
 
 def get_round(round_id: int) -> Round:
     return _rounds[round_id]
+
+
+def has_round(round_id: int) -> bool:
+    return round_id in _rounds
+
+
+def next_round_id() -> int:
+    return _next_id
 
 
 def lock_contributor_score(

@@ -48,6 +48,21 @@ export interface RoundStatus {
   shares_locked: boolean;
 }
 
+export interface SeedDemoRoundResult {
+  round_id: number;
+  model_root: string;
+  n_trees: number;
+  validation_hash: string;
+  validation_points: number;
+}
+
+export function seedDemoRound(roundId: number, operatorSignature: string): Promise<SeedDemoRoundResult> {
+  return request("/oracle/demo/seed-round", {
+    method: "POST",
+    body: JSON.stringify({ round_id: roundId, operator_signature: operatorSignature }),
+  });
+}
+
 export interface TraceProof {
   step_index: number;
   /** Field names match DisputeGame.Step, so it can be passed straight through. */
